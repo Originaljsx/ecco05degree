@@ -1,0 +1,1168 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ECCO Icechunk Viewer</title>
+<!-- esm.sh (same origin as the JS imports below); unpkg trips Edge Tracking Prevention -->
+<link href="https://esm.sh/maplibre-gl@5.24.0/dist/maplibre-gl.css" rel="stylesheet" />
+<style>
+  body { margin: 0; font-family: monospace; }
+  #map { position: absolute; inset: 0; }
+  /* star field shown in globe space (canvas is transparent outside the sphere) */
+  #map.globe-space {
+    background-color: #05060d;
+    background-image:
+      radial-gradient(1.3px 1.3px at 25px 35px, #ffffff, transparent),
+      radial-gradient(1px 1px at 80px 120px, #cfd8ff, transparent),
+      radial-gradient(1px 1px at 160px 60px, #ffffff, transparent),
+      radial-gradient(1.4px 1.4px at 200px 175px, #ffffff, transparent),
+      radial-gradient(1px 1px at 120px 215px, #ffe9c4, transparent),
+      radial-gradient(1px 1px at 300px 90px, #ffffff, transparent),
+      radial-gradient(1.2px 1.2px at 255px 255px, #dfe8ff, transparent);
+    background-repeat: repeat;
+    background-size: 340px 300px;
+  }
+  #panel {
+    position: absolute; top: 10px; left: 10px; z-index: 10;
+    background: rgba(0,0,0,.75); color: #eee; padding: 10px 12px;
+    border-radius: 6px; font-size: 12px; width: 240px;
+    max-height: calc(100vh - 40px); overflow-y: auto;
+  }
+  #panel label { display: block; margin-top: 8px; }
+  #panel input, #panel select { width: 100%; box-sizing: border-box; }
+  #panel .row { display: flex; gap: 6px; }
+  #panel .row label { flex: 1; }
+  #panel label.check { display: flex; gap: 6px; align-items: center; }
+  #panel label.check input { width: auto; margin: 0; }
+  #readout { margin-top: 8px; color: #9fd; min-height: 1em; white-space: pre-wrap; }
+  #meta { margin-top: 6px; color: #aaa; min-height: 1em; white-space: pre-wrap; }
+  /* click time series, as in mur-viewer */
+  #ts { margin-top: 6px; }
+  #ts svg { display: block; background: rgba(255,255,255,.04); border-radius: 3px; width: 100%; }
+  #ts .tsstats { color: #ccc; font-size: 10px; margin-top: 2px; white-space: pre-wrap; }
+  #ts .tshint { color: #789; font-size: 10px; }
+  #ts .tsdates { display: flex; justify-content: space-between; color: #789; font-size: 10px; }
+  #projrow { margin-top: 4px; }
+  .projbtn {
+    flex: 1; padding: 4px 0; font: inherit; font-size: 12px; cursor: pointer;
+    background: #222; color: #ccc; border: 1px solid #555; border-radius: 4px;
+  }
+  .projbtn.active { background: #2563eb; color: #fff; border-color: #2563eb; }
+  #cbar { position: relative; height: 26px; margin-top: 6px; }
+  #cbar-grad {
+    position: absolute; left: 0; right: 0; top: 8px; height: 10px;
+    border: 1px solid #555; border-radius: 3px;
+  }
+  .cbar-range {
+    position: absolute; left: 0; top: 0; width: 100%; height: 26px; margin: 0;
+    background: none; pointer-events: none; -webkit-appearance: none; appearance: none;
+  }
+  .cbar-range::-webkit-slider-runnable-track { background: none; border: none; }
+  .cbar-range::-moz-range-track { background: none; border: none; }
+  .cbar-range::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; pointer-events: auto; margin-top: 5px;
+    width: 15px; height: 15px; border-radius: 50%; background: #60a5fa;
+    border: 2px solid #1e293b; cursor: pointer;
+  }
+  .cbar-range::-moz-range-thumb {
+    pointer-events: auto; width: 15px; height: 15px; border-radius: 50%;
+    background: #60a5fa; border: 2px solid #1e293b; cursor: pointer;
+  }
+  #cbar-labels { display: flex; justify-content: space-between; color: #ccc; font-size: 11px; }
+  #panel fieldset { border: 1px solid #444; border-radius: 4px; margin: 10px 0 0; padding: 4px 8px 8px; }
+  #panel legend { color: #aaa; padding: 0 4px; }
+  #cube-status { color: #777; font-size: 10px; margin-top: 5px; }
+  .selecting #map { cursor: crosshair; }
+  /* depth cube window (the image cube panel from tanager-hyperspectral-viewer) */
+  #cube {
+    position: absolute; top: 10px; right: 10px; z-index: 20;
+    width: 430px; background: rgba(0,0,0,.86); border-radius: 6px;
+    color: #ccc; font-size: 11px; padding: 8px 10px 10px; display: none;
+    overflow: auto; min-width: 340px; max-width: 92vw; max-height: 94vh;
+  }
+  #cube-grip {
+    position: absolute; left: 0; top: 0; bottom: 0; width: 7px;
+    cursor: ew-resize; border-radius: 6px 0 0 6px;
+  }
+  #cube-grip:hover, #cube-grip.dragging { background: rgba(56,189,248,.35); }
+  #cube.open { display: flex; flex-direction: column; }
+  #cube.big { width: min(1100px, 92vw); height: 92vh; }
+  #cube-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  #cube-canvas {
+    width: 100%; height: 300px; flex: 1 1 300px; min-height: 240px;
+    display: block; margin-top: 6px; cursor: grab;
+    background: radial-gradient(ellipse at 50% 45%, #12182a 0%, #05070d 72%);
+    border-radius: 4px; touch-action: none;
+  }
+  #cube-canvas:active { cursor: grabbing; }
+  #cube label { display: block; margin-top: 6px; }
+  #cube input[type=range], #cube select { width: 100%; box-sizing: border-box; }
+  #cube .row { display: flex; gap: 6px; align-items: center; }
+  #cube .row label { flex: 1; margin-top: 6px; }
+  #cube fieldset { border: 1px solid #444; border-radius: 4px; margin: 8px 0 0; padding: 2px 8px 6px; }
+  #cube legend { color: #aaa; padding: 0 4px; }
+  #cube-stat { color: #9fd; margin-top: 4px; min-height: 1em; }
+  #cube-hint { color: #777; font-size: 10px; margin-top: 3px; }
+  /* bottom timeline, as in ostia-viewer-secure: decades / years / months / days */
+  #timeline {
+    /* centred in the space right of the panel, so the two never overlap */
+    position: absolute; left: 284px; right: 44px; bottom: 8px; margin: 0 auto;
+    max-width: 940px; z-index: 5; background: rgba(11,14,20,.92);
+    padding: 8px 10px; border-radius: 8px; font: 11px system-ui; color: #dfe6f2;
+  }
+  .tl-row { display: flex; gap: 2px; margin-top: 3px }
+  .tl-cell {
+    flex: 1; text-align: center; padding: 2px 0; border-radius: 3px;
+    background: #1a2130; color: #55617a; user-select: none; white-space: nowrap; overflow: hidden;
+  }
+  .tl-cell.has-data { background: #22304a; color: #cfe0ff; cursor: pointer }
+  .tl-cell.has-data:hover { background: #2c3f63 }
+  .tl-cell.active { background: #3b82f6; color: #fff }
+  #tl-label { display: flex; justify-content: space-between; margin-top: 5px; color: #8b96a8 }
+  #tl-date { color: #dfe6f2; font-weight: 600 }
+  .smallbtn {
+    padding: 2px 7px; font: inherit; font-size: 10px; cursor: pointer;
+    background: #222; color: #ccc; border: 1px solid #555; border-radius: 4px;
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="panel">
+  <b>ECCO 0.5° Icechunk Viewer</b>
+  <div id="meta">loading grid…</div>
+  <label>variable
+    <select id="varsel">
+      <option value="THETA">potential temperature</option>
+      <option value="SALT">salinity</option>
+    </select>
+  </label>
+  <label>day &mdash; <span id="dateval">&hellip;</span>
+    <input id="day" type="range" min="0" max="9496" value="0" />
+  </label>
+  <label>depth
+    <select id="depth"></select>
+  </label>
+  <label class="check"><input type="checkbox" id="grid" /> grid lines (0.5°)</label>
+  <fieldset>
+    <legend>3D depth cube</legend>
+    <div class="row">
+      <button type="button" id="cube-select" class="projbtn">Draw a box</button>
+      <button type="button" id="cube-here" class="projbtn">Box at centre</button>
+    </div>
+    <div id="cube-status">all 50 levels under a box, surface to sea floor</div>
+  </fieldset>
+  <label>basemap
+    <select id="basemap">
+      <option value="bluemarble">Blue Marble (NASA GIBS)</option>
+      <option value="ofm">dark (OpenFreeMap)</option>
+      <option value="gebco">GEBCO bathymetry</option>
+      <option value="esri">ESRI Ocean (labels)</option>
+    </select>
+  </label>
+  <label>projection
+    <div class="row" id="projrow">
+      <button type="button" id="proj-mercator" class="projbtn">Mercator</button>
+      <button type="button" id="proj-globe" class="projbtn active">Globe</button>
+    </div>
+  </label>
+  <label>colormap
+    <select id="cmap"></select>
+  </label>
+  <div class="row">
+    <label>min <input id="cmin" type="number" step="0.5" /></label>
+    <label>max <input id="cmax" type="number" step="0.5" /></label>
+  </div>
+  <div id="cbar">
+    <div id="cbar-grad"></div>
+    <input id="cminslider" type="range" class="cbar-range" />
+    <input id="cmaxslider" type="range" class="cbar-range" />
+  </div>
+  <div id="cbar-labels"><span id="cbar-lo"></span><span id="cbar-unit"></span><span id="cbar-hi"></span></div>
+  <label>opacity <span id="opval">100%</span>
+    <input id="opacity" type="range" min="0" max="1" step="0.05" value="1" />
+  </label>
+  <div id="readout">click a cell for its value</div>
+  <label>time series
+    <select id="tsrange">
+      <option value="window">&plusmn;15 days, daily (31 days)</option>
+      <option value="year">1 year, weekly (53 days)</option>
+      <option value="record">1992&ndash;2017, monthly (312 days)</option>
+    </select>
+  </label>
+  <div id="ts"><div class="tshint">click a cell for its time series</div></div>
+</div>
+<div id="timeline">
+  <div id="tl-rows"></div>
+  <div id="tl-label"><span id="tl-date"></span><span>&#8592; &#8594; change day &nbsp;&#183;&nbsp; &#8593; &#8595; change depth</span></div>
+</div>
+<div id="cube">
+  <div id="cube-grip" title="drag to resize"></div>
+  <div id="cube-head">
+    <b>depth cube</b>
+    <span>
+      <button type="button" id="cube-big" class="smallbtn">enlarge</button>
+      <button type="button" id="cube-reset" class="smallbtn">reset view</button>
+      <button type="button" id="cube-close" class="smallbtn">close</button>
+    </span>
+  </div>
+  <canvas id="cube-canvas"></canvas>
+  <div id="cube-stat">no cube loaded</div>
+  <div class="row">
+    <label>render
+      <select id="cube-mode">
+        <option value="composite">volume (composite)</option>
+        <option value="mip">max intensity</option>
+        <option value="slices">orthogonal slices</option>
+      </select>
+    </label>
+    <label>depth axis
+      <select id="cube-axis">
+        <option value="levels">model levels</option>
+        <option value="metres">metres</option>
+      </select>
+    </label>
+  </div>
+  <div class="row">
+    <label>threshold <span id="cube-thval"></span>
+      <input id="cube-threshold" type="range" min="0" max="1" step="0.001" value="0" />
+    </label>
+    <label>opacity <span id="cube-opval">100%</span>
+      <input id="cube-opacity" type="range" min="0.1" max="1" step="0.05" value="1" />
+    </label>
+  </div>
+  <label id="cube-density-row">density <span id="cube-dval">1.00</span>
+    <input id="cube-density" type="range" min="0.05" max="2" step="0.05" value="1" />
+  </label>
+  <div id="cube-slice-rows" style="display:none;">
+    <label>depth slice <span id="cube-zval"></span>
+      <input id="cube-z" type="range" min="0" max="1" step="0.002" value="0.5" />
+    </label>
+    <div class="row">
+      <label>west-east <input id="cube-x" type="range" min="0" max="1" step="0.005" value="0.5" /></label>
+      <label>south-north <input id="cube-y" type="range" min="0" max="1" step="0.005" value="0.5" /></label>
+    </div>
+  </div>
+  <fieldset id="cube-clip-rows">
+    <legend>depth cut <span id="cube-cliplabel" style="color:#9fd"></span></legend>
+    <input id="cube-clip-lo" type="range" min="0" max="1" step="0.002" value="0" />
+    <input id="cube-clip-hi" type="range" min="0" max="1" step="0.002" value="1" />
+    <div class="row" style="margin-top:6px;">
+      <label style="margin:0;">top cap
+        <select id="cube-cap">
+          <option value="auto">auto (level once cut)</option>
+          <option value="none">none</option>
+          <option value="band">level at the cut</option>
+        </select>
+      </label>
+      <button type="button" id="cube-scrub" class="projbtn" style="flex:0 0 auto;padding:4px 8px;">scrub &#9654;</button>
+    </div>
+  </fieldset>
+  <div id="cube-hint">drag to rotate &nbsp;&middot;&nbsp; wheel to zoom &nbsp;&middot;&nbsp; surface on top
+    &nbsp;&middot;&nbsp; [ ] move the cut one slice &nbsp;&middot;&nbsp; follows the map's day and variable</div>
+</div>
+<script type="module">
+import maplibregl from 'https://esm.sh/maplibre-gl@5.24.0'
+import { MapboxOverlay } from 'https://esm.sh/@deck.gl/mapbox@9.4.0?deps=@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2'
+import { CellLayer, buildCellMesh } from './cell-layer.js'
+import { ImageCube } from './cube-gl/cube-gl.js'
+import { boxFromCorners, boxRibbon, cellOutline, sampleGrid, buildVolume, percentiles } from './depth-cube.js'
+
+const COLORMAPS = {
+  thermal: ['#042333','#1c3577','#4b3f8f','#79408e','#a24784','#c65a6f',
+            '#e17754','#f29d3a','#f6c831','#e8fa5b'],
+  haline:  ['#2a186c','#1a3c9a','#155f8f','#26808a','#3ea185','#68be70',
+            '#a5d469','#e0e589','#fdef9a'],
+  viridis: ['#440154','#482878','#3e4989','#31688e','#26828e','#1f9e89',
+            '#35b779','#6ece58','#b5de2b','#fde725'],
+  turbo:   ['#30123b','#4145ab','#4675ed','#39a2fc','#1bcfd4','#24eca6',
+            '#61fc6c','#a4fc3b','#d1e834','#f3c63a','#fe9b2d','#f36315',
+            '#d93806','#b11901','#7a0402'],
+  RdBu_r:  ['#053061','#2166ac','#4393c3','#92c5de','#d1e5f0','#f7f7f7',
+            '#fddbc7','#f4a582','#d6604d','#b2182b','#67001f'],
+}
+// per-variable display defaults; range = slider bounds
+const VARS = {
+  THETA: { label: 'potential temperature', units: '°C', cmap: 'thermal', clim: [-2, 30], range: [-3, 33], step: 0.5 },
+  SALT:  { label: 'salinity', units: 'psu', cmap: 'haline', clim: [32, 37.5], range: [28, 41], step: 0.1 },
+}
+
+const params = new URLSearchParams(location.search)
+const el = (id) => document.getElementById(id)
+
+// ---------- where the bytes come from ----------
+// PO.DAAC's virtual Icechunk store for this collection: its manifests list,
+// for every Zarr chunk, a byte range inside an original ECCO NetCDF file in
+// the protected archive. The archive won't answer a browser (CORS preflight
+// -> 405), so a small Lambda behind CloudFront opens the store with your
+// token and hands back the chunk bytes as stored (proxy/handler.py).
+// ?proxy=local uses tools/dev_server.py on this origin instead.
+const CDN = 'https://d2kjtmclt0j806.cloudfront.net/ecco/ic'
+const PROXY = params.get('proxy') === 'local' ? `${location.origin}/ecco/ic` : (params.get('proxy') ?? CDN)
+const TOKEN_KEY = 'ecco-edl-token'
+let token = sessionStorage.getItem(TOKEN_KEY) || ''
+const looksLikeEDL = (t) => /^[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}$/.test(t)
+
+const LEVELS = await fetch('data/levels.json').then((r) => r.json())
+// THETA and SALT are (time, k, lat, lon) = (9497, 50, 360, 720), chunked
+// (1, 25, 180, 360): per day, two halves of the water column x two of
+// latitude x two of longitude. Row j is latitude -89.75 + 0.5 j, column i
+// longitude -179.75 + 0.5 i.
+const NJ = 360, NI = 720, NCELL = NJ * NI
+const CK = 25, CJ = 180, CI = 360
+// One day per time step, 1992-01-01 to 2017-12-31. The store's own `time`
+// is hours since 1992-01-01T12:00 and steps 24 h, except that three files
+// stamp their day a few hours off centre (the first says 18:00); the day
+// index is the reliable key.
+const DAYS = { dates: Array.from({ length: 9497 }, (_, i) => new Date(Date.UTC(1992, 0, 1 + i)).toISOString().slice(0, 10)) }
+const dayOf = new Map(DAYS.dates.map((d, i) => [d, i]))
+
+// ---------- chunk fetch + decode ----------
+// The codecs are numcodecs.shuffle then numcodecs.zlib (the original HDF5
+// filters), so decoding is inflate, then un-shuffle the 4-byte floats.
+// Compressed chunks (0.7-2.2 MB) and decoded ones (6.5 MB) are both cached:
+// moving to another depth in the same 25-level half of the water column
+// reuses chunks already decoded.
+const raw = new Map(), decoded = new Map()
+const RAW_MAX = 24, DECODED_MAX = 12
+function remember(cache, key, p, max) {
+  cache.set(key, p)
+  p.catch(() => cache.delete(key))
+  while (cache.size > max) cache.delete(cache.keys().next().value)
+  return p
+}
+async function fetchRaw(url) {
+  for (let attempt = 0; ; attempt++) {
+    const r = await fetch(url, { headers: { 'X-EDL-Token': token } })
+    if (r.ok) return r.arrayBuffer()
+    // 5xx / 429: Lambda cold start, throttling, an archive hiccup. Retry.
+    if ((r.status >= 500 || r.status === 429) && attempt < 4) {
+      await new Promise((ok) => setTimeout(ok, 500 * (attempt + 1) + Math.random() * 300))
+      continue
+    }
+    let msg = ''
+    try { msg = (await r.json()).error || '' } catch {}
+    throw Object.assign(new Error(msg || `HTTP ${r.status}`), { status: r.status })
+  }
+}
+// chunk c = [k half, lat half, lon half]
+function fetchChunk(v, d, c) {
+  const url = `${PROXY}/store/${v}/c/${d}/${c.join('/')}`
+  const hit = raw.get(url)
+  if (hit) { raw.delete(url); raw.set(url, hit); return hit }
+  return remember(raw, url, fetchRaw(url), RAW_MAX)
+}
+async function inflate(bytes, format = 'deflate') {
+  const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format))
+  return new Uint8Array(await new Response(s).arrayBuffer())
+}
+function unshuffle(bytes, size) {
+  const n = bytes.length / size, out = new Uint8Array(bytes.length)
+  for (let b = 0; b < size; b++) {
+    const base = b * n
+    for (let i = 0; i < n; i++) out[i * size + b] = bytes[base + i]
+  }
+  return out
+}
+function chunkValues(v, d, c) {
+  const key = `${v}/${d}/${c.join('/')}`
+  const hit = decoded.get(key)
+  if (hit) { decoded.delete(key); decoded.set(key, hit); return hit }
+  return remember(decoded, key, fetchChunk(v, d, c).then(async (buf) => {
+    const b = unshuffle(await inflate(new Uint8Array(buf)), 4)
+    return new Float32Array(b.buffer, 0, b.length / 4)
+  }), DECODED_MAX)
+}
+
+// One depth level, one day: the 4 chunks of that level's half of the water
+// column, each a block of 25 levels x 180 x 360, copied into (j, i) order.
+const chunksFor = (k) => [0, 1].flatMap((jh) => [0, 1].map((ih) => [Math.floor(k / CK), jh, ih]))
+async function levelValues(v, d, k) {
+  const parts = chunksFor(k)
+  const blocks = await Promise.all(parts.map((c) => chunkValues(v, d, c)))
+  const out = new Float32Array(NCELL).fill(NaN)
+  parts.forEach(([kh, jh, ih], p) => {
+    const blk = blocks[p], kk = k - kh * CK
+    for (let jj = 0; jj < CJ; jj++) {
+      const src = (kk * CJ + jj) * CI
+      const dst = (jh * CJ + jj) * NI + ih * CI
+      for (let ii = 0; ii < CI; ii++) {
+        const x = blk[src + ii]
+        out[dst + ii] = x > 1e30 ? NaN : x          // _FillValue 9.97e36: land
+      }
+    }
+  })
+  return out
+}
+
+// ---------- sign in: your Earthdata Login token, nothing else ----------
+// Only a real read from the archive proves a token works there. The
+// smallest chunk of the level (the north-east quarter, mostly Eurasia) is
+// the cheapest proof, and the map needs it anyway.
+async function probe(d, k) {
+  try { await fetchChunk('THETA', d, [Math.floor(k / CK), 1, 1]); return { ok: true } }
+  catch (e) { return { ok: false, status: e.status ?? 0, msg: e.message } }
+}
+async function ensureAuth(d, k) {
+  if (token && (await probe(d, k)).ok) return
+  const overlay = document.createElement('div')
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0b0e14;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif'
+  overlay.innerHTML = `<form id="tkform" style="background:#151a24;padding:28px 32px;border-radius:10px;display:flex;flex-direction:column;gap:12px;min-width:280px;max-width:380px">
+    <div style="color:#dfe6f2;font-size:15px;font-weight:600">Earthdata Login token</div>
+    <div style="color:#8b96a8;font-size:12px;line-height:1.5">The data is read live from PO.DAAC's archive with your token.
+      Get one at urs.earthdata.nasa.gov &rarr; Generate Token, or in Python:
+      <code>earthaccess.get_edl_token()["access_token"]</code>.
+      It stays in this tab (sessionStorage) and goes only to the proxy.</div>
+    <input id="tkinput" type="password" placeholder="eyJ0eXAiOiJKV1QiLCJvcmlnaW4..." autofocus style="padding:8px 10px;border-radius:6px;border:1px solid #2a3242;background:#0b0e14;color:#dfe6f2;font-size:14px"/>
+    <button type="submit" style="padding:8px;border-radius:6px;border:0;background:#3b82f6;color:#fff;font-size:14px;cursor:pointer">Continue</button>
+    <div id="tkerr" style="color:#f87171;font-size:12px;min-height:14px"></div></form>`
+  document.body.appendChild(overlay)
+  await new Promise((resolve) => {
+    overlay.querySelector('#tkform').addEventListener('submit', async (e) => {
+      e.preventDefault()
+      token = overlay.querySelector('#tkinput').value.trim()
+        .replace(/^["']|["']$/g, '').replace(/^Bearer\s+/i, '').replace(/\s+/g, '')
+      const btn = overlay.querySelector('button'), err = overlay.querySelector('#tkerr')
+      if (!looksLikeEDL(token)) { err.textContent = 'that doesn’t look like an Earthdata token (three dot-separated parts)'; return }
+      btn.disabled = true; btn.textContent = 'Checking…'; err.style.color = '#8b96a8'
+      err.textContent = 'reading a test chunk from the archive…'
+      raw.clear()
+      const res = await probe(d, k)
+      btn.disabled = false; btn.textContent = 'Continue'; err.style.color = '#f87171'
+      if (res.ok) { sessionStorage.setItem(TOKEN_KEY, token); overlay.remove(); resolve() }
+      else {
+        token = ''
+        err.textContent = res.status === 401 ? 'Earthdata rejected this token (expired, or not a production URS token)'
+          : res.status === 403 ? 'the proxy refused the token’s format'
+          : res.status === 0 ? `network error reaching the proxy: ${res.msg}`
+          : `proxy error ${res.status}: ${res.msg}`.slice(0, 220)
+      }
+    })
+  })
+}
+
+// ---------- state from the URL ----------
+let cur = {
+  v: VARS[params.get('var')] ? params.get('var') : 'THETA',
+  d: dayOf.get(params.get('date')) ?? DAYS.dates.length - 1,
+  k: Math.min(49, Math.max(0, parseInt(params.get('k') ?? '0'))),
+}
+await ensureAuth(cur.d, cur.k)
+
+// ---------- grid geometry ----------
+// A regular 0.5 degree grid, so every cell's outline follows from its
+// index: cell c = j * 720 + i spans latitude -90 + 0.5 j to -89.5 + 0.5 j
+// and longitude -180 + 0.5 i to -179.5 + 0.5 i (the store's latitude_bnds
+// and longitude_bnds). Corners go counter-clockwise; no cell crosses the
+// antimeridian or surrounds a pole, so one mesh serves globe and Mercator.
+const G = (() => {
+  const lonC = new Float32Array(4 * NCELL), latC = new Float32Array(4 * NCELL)
+  const lon = new Float32Array(NCELL), lat = new Float32Array(NCELL), area = new Float32Array(NCELL)
+  const R = 6371.0088, rad = Math.PI / 180
+  for (let j = 0; j < NJ; j++) {
+    const s = -90 + 0.5 * j, n = s + 0.5
+    const a = R * R * 0.5 * rad * (Math.sin(n * rad) - Math.sin(s * rad))   // km², exact on the sphere
+    for (let i = 0; i < NI; i++) {
+      const c = j * NI + i, w = -180 + 0.5 * i, e = w + 0.5
+      lonC.set([w, e, e, w], 4 * c)
+      latC.set([s, s, n, n], 4 * c)
+      lon[c] = w + 0.25; lat[c] = s + 0.25; area[c] = a
+    }
+  }
+  return { lonC, latC, lon, lat, area }
+})()
+// texel of cell (j, i) = (i, j): the same order as the data
+const texel = (c) => [((c % NI) + 0.5) / NI, (Math.floor(c / NI) + 0.5) / NJ]
+const mesh = buildCellMesh(G.lonC, G.latC, texel, { forMercator: false })
+const MESH = { globe: mesh, mercator: mesh }
+const cellAt = (lat, lon) => {
+  const j = Math.min(NJ - 1, Math.max(0, Math.floor((lat + 90) * 2)))
+  const i = ((Math.floor((lon + 180) * 2) % NI) + NI) % NI
+  return j * NI + i
+}
+
+// ---------- map ----------
+const OFM = await fetch('https://tiles.openfreemap.org/styles/dark').then((r) => r.json()).catch(() => null)
+const ofmLayers = (OFM?.layers ?? []).map((l) => ({ ...l, layout: { ...(l.layout || {}), visibility: 'none' } }))
+const BASEMAPS = {
+  bluemarble: ['bm-bluemarble'],
+  ofm: ofmLayers.map((l) => l.id),
+  gebco: ['bm-gebco'],
+  esri: ['bm-esri-base', 'bm-esri-ref'],
+}
+const map = new maplibregl.Map({
+  container: 'map',
+  attributionControl: { compact: true },     // the (i) button, clear of the timeline
+  style: {
+    version: 8,
+    ...(OFM ? { glyphs: OFM.glyphs, sprite: OFM.sprite } : {}),
+    sources: {
+      ...(OFM?.sources ?? {}),
+      bluemarble: {
+        type: 'raster',
+        tiles: ['https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8/{z}/{y}/{x}.jpg'],
+        tileSize: 256, maxzoom: 8, attribution: 'NASA GIBS',
+      },
+      gebco: {
+        type: 'raster',
+        tiles: ['https://wms.gebco.net/mapserv?request=getmap&service=wms&crs=EPSG:3857&format=image/jpeg&layers=GEBCO_LATEST&width=256&height=256&version=1.3.0&BBOX={bbox-epsg-3857}'],
+        tileSize: 256, attribution: 'GEBCO Compilation Group',
+      },
+      'esri-ocean-base': {
+        type: 'raster',
+        tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}'],
+        tileSize: 256, maxzoom: 13,
+        attribution: 'Esri, GEBCO, NOAA, National Geographic, Garmin, HERE, and others',
+      },
+      'esri-ocean-ref': {
+        type: 'raster',
+        tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Reference/MapServer/tile/{z}/{y}/{x}'],
+        tileSize: 256, maxzoom: 13, attribution: 'Esri',
+      },
+    },
+    layers: [
+      { id: 'bm-bluemarble', type: 'raster', source: 'bluemarble' },
+      ...ofmLayers,
+      { id: 'bm-gebco', type: 'raster', source: 'gebco', layout: { visibility: 'none' } },
+      { id: 'bm-esri-base', type: 'raster', source: 'esri-ocean-base', layout: { visibility: 'none' } },
+      { id: 'bm-esri-ref', type: 'raster', source: 'esri-ocean-ref', layout: { visibility: 'none' } },
+    ],
+  },
+  center: [parseFloat(params.get('lon') ?? -30), parseFloat(params.get('lat') ?? 50)],
+  zoom: parseFloat(params.get('zoom') ?? 1.6),
+})
+// interleaved: deck.gl draws inside MapLibre's WebGL context, sharing its
+// camera and projection (globe included)
+const overlay = new MapboxOverlay({ interleaved: true, layers: [] })
+map.addControl(overlay)
+await new Promise((r) => map.on('load', r))
+// the compact credit opens expanded on first load; start it as just the (i)
+document.querySelector('.maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show')
+
+// ---------- controls ----------
+const varSel = el('varsel'), daySlider = el('day'), depthSel = el('depth')
+const cmapSel = el('cmap'), cmin = el('cmin'), cmax = el('cmax')
+const cminS = el('cminslider'), cmaxS = el('cmaxslider')
+for (const name of Object.keys(COLORMAPS)) cmapSel.add(new Option(name, name))
+LEVELS.z.forEach((z, k) => depthSel.add(new Option(`${Math.round(-z)} m`, k)))
+daySlider.max = DAYS.dates.length - 1
+let opacity = 1
+
+function applyVarDefaults() {
+  const cfg = VARS[cur.v]
+  cmapSel.value = cfg.cmap
+  cube?.setColormap(COLORMAPS[cfg.cmap].map(hexToRgb))
+  for (const s of [cminS, cmaxS]) { s.min = cfg.range[0]; s.max = cfg.range[1]; s.step = cfg.step / 5 }
+  cmin.step = cmax.step = cfg.step
+  cmin.value = cfg.clim[0]
+  cmax.value = cfg.clim[1]
+  el('cbar-unit').textContent = cfg.units
+  cbar()
+}
+function cbar() {
+  const stops = COLORMAPS[cmapSel.value]
+  const css = stops.map((c, i) => `${c} ${(100 * i / (stops.length - 1)).toFixed(1)}%`).join(', ')
+  el('cbar-grad').style.background = `linear-gradient(to right, ${css})`
+  el('cbar-lo').textContent = cmin.value
+  el('cbar-hi').textContent = cmax.value
+  cminS.value = cmin.value
+  cmaxS.value = cmax.value
+}
+cmapSel.onchange = () => { cbar(); render(); cube?.setColormap(COLORMAPS[cmapSel.value].map(hexToRgb)) }
+for (const inp of [cmin, cmax]) inp.oninput = () => { cbar(); render() }
+cminS.oninput = () => { cmin.value = Math.min(+cminS.value, +cmax.value - 0.1).toFixed(1); cbar(); render() }
+cmaxS.oninput = () => { cmax.value = Math.max(+cmaxS.value, +cmin.value + 0.1).toFixed(1); cbar(); render() }
+el('opacity').oninput = (e) => {
+  opacity = parseFloat(e.target.value)
+  el('opval').textContent = `${Math.round(opacity * 100)}%`
+  render()
+}
+el('grid').onchange = render
+el('basemap').onchange = (e) => {
+  const active = BASEMAPS[e.target.value] ?? BASEMAPS.bluemarble
+  for (const ids of Object.values(BASEMAPS)) {
+    for (const id of ids) map.setLayoutProperty(id, 'visibility', active.includes(id) ? 'visible' : 'none')
+  }
+}
+
+let curProj = params.get('proj') === 'mercator' ? 'mercator' : 'globe'
+function setProjection(type) {
+  curProj = type
+  map.setProjection({ type })
+  map.getContainer().classList.toggle('globe-space', type === 'globe')
+  el('proj-mercator').classList.toggle('active', type === 'mercator')
+  el('proj-globe').classList.toggle('active', type === 'globe')
+  render()
+  saveUrl()
+}
+el('proj-mercator').onclick = () => setProjection('mercator')
+el('proj-globe').onclick = () => setProjection('globe')
+
+// ---------- drawing ----------
+let values = null, boxMesh = null      // boxMesh: the cube's box outline, globe + mercator
+// km per screen pixel at the map centre (MapLibre tiles are 512 px), for
+// outlines that stay a couple of pixels wide at any zoom
+const kmPerPx = () => 40075 * Math.max(0.05, Math.cos(map.getCenter().lat * Math.PI / 180)) / (512 * 2 ** map.getZoom())
+const ONE = new Float32Array([1]), BOX_COLOUR = ['#38bdf8', '#38bdf8'], MARK_COLOUR = ['#fde68a', '#fde68a']
+function setBox(box) {
+  if (!box) { boxMesh = null; return }
+  const { lonC, latC } = boxRibbon(box, 2.5 * kmPerPx())
+  const texel = () => [0.5, 0.5]
+  boxMesh = { globe: buildCellMesh(lonC, latC, texel, { forMercator: false }),
+              mercator: buildCellMesh(lonC, latC, texel, { forMercator: true }) }
+}
+function render() {
+  if (!values) return
+  // Mercator: cells across the antimeridian were unwrapped past +-180, so draw
+  // the grid three times, shifted by -360/0/+360. On the globe, once.
+  const shifts = curProj === 'globe' ? [0] : [-360, 0, 360]
+  const layers = shifts.map((s) => new CellLayer({
+    id: `cells-${s}`, mesh: MESH[curProj], values, lonShift: s, opacity,
+    texWidth: NI, texHeight: NJ, gridLines: el('grid').checked,
+    clim: [parseFloat(cmin.value), parseFloat(cmax.value)], cmap: COLORMAPS[cmapSel.value],
+  }))
+  // the cube's box outline: a ribbon of quads drawn by the same layer
+  if (boxMesh) {
+    for (const s of shifts) {
+      layers.push(new CellLayer({ id: `cube-box-${s}`, mesh: boxMesh[curProj], values: ONE,
+        texWidth: 1, texHeight: 1, lonShift: s, clim: [0, 2], cmap: BOX_COLOUR }))
+    }
+  }
+  if (tsMark) {
+    for (const s of shifts) {
+      layers.push(new CellLayer({ id: `ts-cell-${s}`, mesh: tsMark[curProj], values: ONE,
+        texWidth: 1, texHeight: 1, lonShift: s, clim: [0, 2], cmap: MARK_COLOUR }))
+    }
+  }
+  overlay.setProps({ layers })
+}
+
+let wanted = 0
+async function show() {
+  const ticket = ++wanted
+  const { v, d, k } = cur
+  varSel.value = v
+  daySlider.value = d
+  el('dateval').textContent = DAYS.dates[d]
+  updateTimeline()
+  depthSel.value = k
+  el('meta').textContent = `reading ${DAYS.dates[d]} from the archive…`
+  try {
+    const t0 = performance.now()
+    const vals = await levelValues(v, d, k)
+    if (ticket !== wanted) return                // the user moved on meanwhile
+    values = vals
+    render()
+    let ocean = 0
+    for (const x of vals) if (x === x) ocean++
+    el('meta').textContent =
+      `${DAYS.dates[d]}  ${VARS[v].label}\n` +
+      `${Math.round(-LEVELS.z[k])} m (level ${k + 1} of 50), ${ocean.toLocaleString()} ocean cells\n` +
+      `${(performance.now() - t0).toFixed(0)} ms`
+    if (tsCell === null) el('readout').textContent = 'click a cell for its value'
+    else writeReadout(tsCell)
+    // the series re-reads for a new variable or the other half of the water
+    // column; otherwise only its marker moves
+    if (ts && (ts.v !== v || ts.k0 !== Math.floor(k / CK) * CK)) refreshSeries()
+    else drawSeries()
+    saveUrl()
+    if (cubeBoxNow && el('cube').classList.contains('open')) scheduleCube()
+    // warm the next day at this depth
+    for (const c of chunksFor(k)) if (d + 1 < DAYS.dates.length) chunkValues(v, d + 1, c).catch(() => {})
+  } catch (e) {
+    if (ticket !== wanted) return
+    el('meta').textContent = `failed: ${e.message}`
+    console.error(e)
+  }
+}
+varSel.onchange = () => { cur.v = varSel.value; applyVarDefaults(); show() }
+const setDay = (i) => { if (i >= 0 && i < DAYS.dates.length && i !== cur.d) { cur.d = i; show() } }
+daySlider.oninput = () => { el('dateval').textContent = DAYS.dates[+daySlider.value] }
+daySlider.onchange = () => setDay(+daySlider.value)
+
+// ---------- bottom timeline (as in ostia-viewer-secure): decades / years / months / days ----------
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July',
+                'August', 'September', 'October', 'November', 'December']
+const fmtDate = (iso) => { const [y, m, d] = iso.split('-'); return `${MONTHS[+m - 1]} ${+d}, ${y}` }
+const [Y0, Y1] = [+DAYS.dates[0].slice(0, 4), +DAYS.dates[DAYS.dates.length - 1].slice(0, 4)]
+// the nearest day in the record to an ISO date (clamps to the first/last day)
+const idxNear = (iso) => dayOf.get(iso) ?? (iso < DAYS.dates[0] ? 0 : DAYS.dates.length - 1)
+function tlCell(text, cls, onclick, title) {
+  const c = document.createElement('div')
+  c.className = `tl-cell ${cls}`.trim()
+  c.textContent = text
+  if (title) c.title = title
+  if (onclick) c.onclick = onclick
+  return c
+}
+function updateTimeline() {
+  const rows = el('tl-rows')
+  rows.innerHTML = ''
+  const iso = DAYS.dates[cur.d]
+  const [cy, cm] = iso.split('-')
+  const dec = Math.floor(+cy / 10) * 10
+  const row = () => { const r = document.createElement('div'); r.className = 'tl-row'; rows.appendChild(r); return r }
+  const rdec = row()
+  for (let d = Math.floor(Y0 / 10) * 10; d <= Y1; d += 10) {
+    const y = Math.min(Y1, Math.max(Y0, d))
+    rdec.appendChild(tlCell(`${d}s`, `has-data${d === dec ? ' active' : ''}`, () => setDay(idxNear(`${y}-${cm}-01`))))
+  }
+  const ry = row()
+  for (let y = dec; y < dec + 10; y++) {
+    const ok = y >= Y0 && y <= Y1
+    ry.appendChild(tlCell(String(y), ok ? `has-data${String(y) === cy ? ' active' : ''}` : '',
+      ok ? () => setDay(idxNear(`${y}-${cm}-01`)) : null))
+  }
+  const rm = row()
+  for (let m = 1; m <= 12; m++) {
+    const mm = String(m).padStart(2, '0'), i = dayOf.get(`${cy}-${mm}-01`)
+    rm.appendChild(tlCell(MONTHS[m - 1].slice(0, 3), i !== undefined ? `has-data${mm === cm ? ' active' : ''}` : '',
+      i !== undefined ? () => setDay(i) : null))
+  }
+  const rd = row()
+  const nd = new Date(+cy, +cm, 0).getDate()
+  for (let d = 1; d <= nd; d++) {
+    const day = `${cy}-${cm}-${String(d).padStart(2, '0')}`, i = dayOf.get(day)
+    rd.appendChild(tlCell(String(d), i !== undefined ? `has-data${day === iso ? ' active' : ''}` : '',
+      i !== undefined ? () => setDay(i) : null, fmtDate(day)))
+  }
+  el('tl-date').textContent = fmtDate(iso)
+}
+depthSel.onchange = () => { cur.k = +depthSel.value; show() }
+addEventListener('keydown', (e) => {
+  if (['INPUT', 'SELECT'].includes(e.target.tagName)) return
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+  if (step) { e.preventDefault(); setDay(cur.d + step) }
+  const dz = { ArrowUp: -1, ArrowDown: 1 }[e.key]
+  if (dz && cur.k + dz >= 0 && cur.k + dz < 50) { e.preventDefault(); cur.k += dz; show() }
+})
+
+// ---------- shareable URL ----------
+function saveUrl() {
+  const c = map.getCenter()
+  const q = new URLSearchParams(params)
+  q.set('var', cur.v); q.set('date', DAYS.dates[cur.d]); q.set('k', cur.k)
+  q.set('lon', c.lng.toFixed(2)); q.set('lat', c.lat.toFixed(2)); q.set('zoom', map.getZoom().toFixed(2))
+  if (curProj === 'mercator') q.set('proj', 'mercator'); else q.delete('proj')
+  history.replaceState(null, '', `?${q}`)
+}
+map.on('moveend', saveUrl)
+map.on('zoomend', () => {
+  if (cubeBoxNow && !dragStart) setBox(cubeBoxNow)
+  if (tsCell !== null) setCellMark(tsCell)
+  render()
+})
+
+// ---------- click readout ----------
+// On a regular grid the cell under the click is arithmetic.
+map.on('click', (e) => {
+  if (!values || selecting || justDrew) return
+  const c = cellAt(e.lngLat.lat, e.lngLat.lng)
+  tsCell = c
+  writeReadout(c)
+  setCellMark(c)
+  render()
+  refreshSeries()
+})
+function writeReadout(c) {
+  const j = Math.floor(c / NI), i = c % NI
+  const x = values[c], cfg = VARS[cur.v]
+  el('readout').textContent =
+    `${Number.isFinite(x) ? `${x.toFixed(3)} ${cfg.units}` : 'land at this depth'}\n` +
+    `cell lat ${j}, lon ${i} of 360 x 720\n` +
+    `centre ${G.lat[c].toFixed(2)}°, ${G.lon[c].toFixed(2)}°\n` +
+    `area ${G.area[c].toFixed(0)} km²`
+}
+
+// ---------- time series at the clicked cell (as in mur-viewer) ----------
+// ECCO's files are one per day, so a cell's series costs one chunk per day,
+// 1-2 MB each. Those reads happen in the Lambda, next to the data: the
+// column endpoint decodes each day's chunk there and sends back only the
+// cell's 25 levels in that half of the water column (100 bytes a day), up to
+// 16 days per request. All 25 are kept, so a depth change in the same half
+// redraws without reading.
+let tsCell = null, ts = null, tsSeq = 0, tsMark = null
+const SERIES_WORKERS = 6, SERIES_BATCH = 16
+const spanDays = (a, b, step) => {
+  const out = []
+  for (let d = Math.max(0, a); d <= Math.min(DAYS.dates.length - 1, b); d += step) out.push(d)
+  return out
+}
+const TS_RANGES = {
+  window: (c) => spanDays(c - 15, c + 15, 1),
+  year: (c) => spanDays(c - 182, c + 182, 7),
+  record: () => DAYS.dates.flatMap((iso, i) => (iso.endsWith('-01') ? [i] : [])),
+}
+// this cell's 25 levels for a batch of days: (days, 25) float32, NaN where dry
+async function readColumns(v, kh, cell, days) {
+  const j = Math.floor(cell / NI), i = cell % NI
+  const buf = await fetchRaw(`${PROXY}/column/${v}/${kh}/${j}/${i}/${days.join(',')}`)
+  const f = new Float32Array(buf)
+  return days.map((_, n) => f.subarray(n * CK, (n + 1) * CK))
+}
+async function refreshSeries() {
+  if (tsCell === null) return
+  const seq = ++tsSeq
+  const { v, d, k } = cur, cell = tsCell, kh = Math.floor(k / CK), k0 = kh * CK
+  const days = TS_RANGES[el('tsrange').value](d)
+  ts = { v, cell, k0, days, cols: new Array(days.length).fill(null), done: 0, failed: 0, t0: performance.now() }
+  const mine = ts
+  drawSeries()
+  let next = 0
+  const worker = async () => {
+    while (next < days.length && seq === tsSeq) {
+      const n0 = next
+      next += SERIES_BATCH
+      const batch = days.slice(n0, n0 + SERIES_BATCH)
+      try {
+        const cols = await readColumns(v, kh, cell, batch)
+        cols.forEach((col, n) => { mine.cols[n0 + n] = col })
+      } catch { mine.failed += batch.length }
+      mine.done += batch.length
+      if (seq === tsSeq) scheduleSeriesDraw()
+    }
+  }
+  await Promise.all(Array.from({ length: SERIES_WORKERS }, worker))
+  if (seq === tsSeq) { mine.ms = performance.now() - mine.t0; drawSeries() }
+}
+let seriesFrame = null
+function scheduleSeriesDraw() {
+  if (!seriesFrame) seriesFrame = requestAnimationFrame(() => { seriesFrame = null; drawSeries() })
+}
+function drawSeries() {
+  const box = el('ts')
+  if (!ts) return
+  const cfg = VARS[ts.v], kk = cur.k - ts.k0
+  const vals = ts.cols.map((col) => (col ? col[kk] : NaN))
+  const fin = vals.filter(Number.isFinite)
+  const progress = ts.done < ts.days.length ? `reading ${ts.done} / ${ts.days.length} days\u2026` : ''
+  if (!fin.length) {
+    box.innerHTML = `<div class="tshint">${progress || (ts.failed ? 'series failed to load' : 'land at this depth: no series')}</div>`
+    return
+  }
+  const W = 224, H = 60, pad = 5
+  const lo = Math.min(...fin), hi = Math.max(...fin), rng = (hi - lo) || 1
+  const d0 = ts.days[0], d1 = ts.days[ts.days.length - 1]
+  const X = (day) => pad + (day - d0) * (W - 2 * pad) / Math.max(1, d1 - d0)
+  const Y = (x) => pad + (H - 2 * pad) * (1 - (x - lo) / rng)
+  let path = '', pen = false
+  vals.forEach((x, n) => {
+    if (Number.isFinite(x)) { path += `${pen ? 'L' : 'M'}${X(ts.days[n]).toFixed(1)} ${Y(x).toFixed(1)} `; pen = true }
+    else pen = false
+  })
+  // marker on the map's day, at the nearest sample
+  let mark = ''
+  if (cur.d >= d0 && cur.d <= d1) {
+    let m = 0
+    ts.days.forEach((day, n) => { if (Math.abs(day - cur.d) < Math.abs(ts.days[m] - cur.d)) m = n })
+    if (Number.isFinite(vals[m])) mark = `<circle cx="${X(ts.days[m]).toFixed(1)}" cy="${Y(vals[m]).toFixed(1)}" r="2.6" fill="#fd9"/>`
+  }
+  const mean = fin.reduce((a, b) => a + b, 0) / fin.length
+  const depth = Math.round(-LEVELS.z[cur.k])
+  const tail = progress || `${fin.length} of ${ts.days.length} days` +
+    (ts.ms ? ` in ${(ts.ms / 1000).toFixed(1)} s` : '') + (ts.failed ? `, ${ts.failed} failed` : '') +
+    (cur.d < d0 || cur.d > d1 ? '\nthe map\u2019s day is outside this range: click the cell again' : '')
+  box.innerHTML =
+    `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">` +
+    `<path d="${path}" fill="none" stroke="#60a5fa" stroke-width="1.5"/>${mark}</svg>` +
+    `<div class="tsdates"><span>${DAYS.dates[d0]}</span><span>${DAYS.dates[d1]}</span></div>` +
+    `<div class="tsstats">${cfg.label} at ${depth} m: min ${lo.toFixed(2)} \u00b7 max ${hi.toFixed(2)} \u00b7 ` +
+    `mean ${mean.toFixed(2)} ${cfg.units}\n${tail}</div>`
+}
+el('tsrange').onchange = refreshSeries
+
+// outline of the clicked cell on the map, drawn like the cube's box
+function setCellMark(c) {
+  if (c === null) { tsMark = null; return }
+  const { lonC, latC } = cellOutline(G.lonC.subarray(4 * c, 4 * c + 4), G.latC.subarray(4 * c, 4 * c + 4),
+                                     G.lat[c], G.lon[c], 2 * kmPerPx())
+  const texel = () => [0.5, 0.5]
+  tsMark = { globe: buildCellMesh(lonC, latC, texel, { forMercator: false }),
+             mercator: buildCellMesh(lonC, latC, texel, { forMercator: true }) }
+}
+
+// ---------- 3D depth cube ----------
+// The image cube from tanager-hyperspectral-viewer, with depth as the vertical
+// axis. Draw a box and every level under it is read (the chunks hold 25
+// levels each, so that's two chunks per quarter of the globe the box
+// touches), laid on a regular grid in km around the box centre
+// (depth-cube.js), and volume-rendered with cube-gl. It follows the map's
+// day and variable.
+let cube = null, cubeBoxNow = null, cubeVolume = null
+let selecting = false, justDrew = false
+const finder = { nearest: cellAt }      // the cell containing a point is the nearest centre
+const hexToRgb = (h) => [1, 3, 5].map((k) => parseInt(h.slice(k, k + 2), 16))
+
+// all 50 levels of each cell, from the chunks that hold them
+async function columnsFor(cellList) {
+  const need = new Map()           // chunk key -> { c: [kh, jh, ih], cells }
+  for (const cell of cellList) {
+    const j = Math.floor(cell / NI), i = cell % NI
+    for (const kh of [0, 1]) {
+      const c = [kh, Math.floor(j / CJ), Math.floor(i / CI)], key = c.join('/')
+      if (!need.has(key)) need.set(key, { c, cells: [] })
+      need.get(key).cells.push(cell)
+    }
+  }
+  const { v, d } = cur
+  const blocks = await Promise.all([...need.values()].map(({ c }) => chunkValues(v, d, c)))
+  const cols = new Map(cellList.map((c) => [c, new Float32Array(50).fill(NaN)]))
+  ;[...need.values()].forEach(({ c: [kh], cells }, n) => {
+    const blk = blocks[n]
+    for (const cell of cells) {
+      const j = Math.floor(cell / NI) % CJ, i = (cell % NI) % CI
+      const col = cols.get(cell)
+      for (let kk = 0; kk < CK; kk++) {
+        const x = blk[(kk * CJ + j) * CI + i]
+        col[kh * CK + kk] = x > 1e30 ? NaN : x
+      }
+    }
+  })
+  return cols
+}
+
+function ensureCube() {
+  if (cube) return cube
+  cube = new ImageCube(el('cube-canvas'))
+  cube.setColormap(COLORMAPS[cmapSel.value].map(hexToRgb))
+  cube.setStyle({ density: parseFloat(el('cube-density').value) })
+  new ResizeObserver(() => cube?.draw()).observe(el('cube-canvas'))
+  return cube
+}
+
+let cubeTicket = 0
+async function loadCube(box, { keepView = false } = {}) {
+  const ticket = ++cubeTicket
+  cubeBoxNow = box
+  setBox(box)
+  render()
+  el('cube').classList.add('open')
+  el('cube-stat').textContent = `reading every level under the box for ${DAYS.dates[cur.d]}…`
+  const t0 = performance.now()
+  const grid = sampleGrid(box, finder)
+  let vol
+  try {
+    vol = await buildVolume(grid, columnsFor, LEVELS.z_bnds, { axis: el('cube-axis').value })
+  } catch (err) {
+    console.error(err)
+    el('cube-stat').textContent = `cube read failed: ${err.message}`
+    return
+  }
+  if (ticket !== cubeTicket) return
+  const { data, nx, ny, nz } = vol
+  const view = ensureCube()
+  // the map's colormap may have changed with the variable since the cube was made
+  view.setColormap(COLORMAPS[cmapSel.value].map(hexToRgb))
+  const range = percentiles(data, 0.02, 0.98) ?? VARS[cur.v].clim
+  const full = percentiles(data, 0, 1) ?? range
+  // max intensity needs its own limits: every ray reports its largest value
+  const maxImage = new Float32Array(nx * ny).fill(NaN)
+  for (let z = 0; z < nz; z++) {
+    for (let i = 0; i < nx * ny; i++) {
+      const x = data[z * nx * ny + i]
+      if (x === x && !(maxImage[i] >= x)) maxImage[i] = x
+    }
+  }
+  const rangeMip = percentiles(maxImage, 0.02, 0.98) ?? range
+  cubeVolume = { ...vol, range, rangeMip, full, grid }
+  view.setVolume(data, { nx, ny, nz }, { nearest: true })
+  const mode = el('cube-mode').value
+  view.setStyle({ clim: mode === 'mip' ? rangeMip : range })
+  if (!keepView) {
+    view.setStyle({ threshold: -Infinity, crop: { min: [0, 0, 0], max: [1, 1, 1] } })
+    stopScrub()
+    el('cube-clip-lo').value = 0
+    el('cube-clip-hi').value = 1
+    const thr = el('cube-threshold')
+    thr.min = full[0]; thr.max = full[1]; thr.step = Math.max(1e-4, (full[1] - full[0]) / 200)
+    thresholdOff()
+  }
+  for (const id of ['cube-clip-lo', 'cube-clip-hi', 'cube-z']) el(id).step = 1 / Math.max(1, nz - 1)
+  applyClip()
+  updateSliceLabel()
+  const cfg = VARS[cur.v]
+  el('cube-stat').innerHTML =
+    `${DAYS.dates[cur.d]} ${cfg.label}, ${range[0].toFixed(2)} to ${range[1].toFixed(2)} ${cfg.units}<br>` +
+    `${nx} &times; ${ny} samples, ${Math.round(2 * box.halfX)} &times; ${Math.round(2 * box.halfY)} km ` +
+    `(every ${grid.stepKm.toFixed(0)} km), ${vol.cellsUsed} grid cells, ` +
+    `${nz} ${el('cube-axis').value === 'metres' ? 'slices' : 'levels'} to ${Math.round(vol.depthOfZ(0))} m ` +
+    `&middot; ${((performance.now() - t0) / 1000).toFixed(1)} s`
+  el('cube-status').textContent = `cube: ${Math.round(2 * box.halfX)} x ${Math.round(2 * box.halfY)} km, ${vol.cellsUsed} cells`
+}
+let cubeTimer = null
+function scheduleCube() {
+  clearTimeout(cubeTimer)
+  cubeTimer = setTimeout(() => cubeBoxNow && loadCube(cubeBoxNow, { keepView: true }), 150)
+}
+
+// drawing the box: dragging pans the map, so drawing is a mode
+function setSelecting(on) {
+  selecting = on
+  el('cube-select').classList.toggle('active', on)
+  document.body.classList.toggle('selecting', on)
+  if (on) map.dragPan.disable(); else map.dragPan.enable()
+}
+el('cube-select').onclick = () => setSelecting(!selecting)
+el('cube-here').onclick = () => {
+  const c = map.getCenter()
+  loadCube({ lat0: c.lat, lon0: c.lng, halfX: 900, halfY: 700 })
+}
+let dragStart = null
+map.on('mousedown', (e) => {
+  if (!selecting) return
+  dragStart = [e.lngLat.lng, e.lngLat.lat]
+})
+map.on('mousemove', (e) => {
+  if (!dragStart) return
+  setBox(boxFromCorners(dragStart, [e.lngLat.lng, e.lngLat.lat]))
+  render()
+})
+map.on('mouseup', (e) => {
+  if (!dragStart) return
+  const box = boxFromCorners(dragStart, [e.lngLat.lng, e.lngLat.lat])
+  dragStart = null
+  setSelecting(false)
+  justDrew = true
+  setTimeout(() => { justDrew = false }, 50)
+  if (Math.max(box.halfX, box.halfY) < 60) { setBox(cubeBoxNow); render(); return }
+  loadCube(box)
+})
+
+function updateSliceLabel() {
+  if (!cubeVolume || !cube) return
+  el('cube-zval').textContent = `${Math.round(cubeVolume.depthOfZ(cube.style.slices.z))} m`
+}
+function effectiveCap() {
+  const sel = el('cube-cap').value
+  if (sel !== 'auto') return sel
+  const lo = parseFloat(el('cube-clip-lo').value), hi = parseFloat(el('cube-clip-hi').value)
+  return Math.max(lo, hi) < 0.999 ? 'band' : 'none'
+}
+// The cut walks down from the surface (HyperCoast's widget="plane"), and the
+// auto cap paints the exposed face with the level the cut stands on.
+function applyClip() {
+  if (!cube) return
+  let lo = parseFloat(el('cube-clip-lo').value), hi = parseFloat(el('cube-clip-hi').value)
+  if (lo > hi) [lo, hi] = [hi, lo]
+  cube.setStyle({ crop: { min: [0, 0, lo], max: [1, 1, hi] }, cap: effectiveCap() })
+  if (!cubeVolume) return
+  const top = Math.round(cubeVolume.depthOfZ(hi)), bottom = Math.round(cubeVolume.depthOfZ(lo))
+  el('cube-cliplabel').textContent = hi - lo < 0.004 ? `${top} m` : `${top} – ${bottom} m`
+}
+el('cube-clip-lo').oninput = applyClip
+el('cube-clip-hi').oninput = applyClip
+el('cube-cap').onchange = () => cube?.setStyle({ cap: effectiveCap() })
+document.addEventListener('keydown', (e) => {
+  if (e.key !== '[' && e.key !== ']') return
+  if (!cubeVolume || !el('cube').classList.contains('open')) return
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return
+  e.preventDefault()
+  const step = 1 / (cubeVolume.nz - 1), s = el('cube-clip-hi')
+  s.value = Math.min(1, Math.max(parseFloat(el('cube-clip-lo').value), parseFloat(s.value) + (e.key === ']' ? step : -step)))
+  applyClip()
+})
+let scrubTimer = null
+function stopScrub() {
+  if (scrubTimer) clearInterval(scrubTimer)
+  scrubTimer = null
+  el('cube-scrub').innerHTML = 'scrub &#9654;'
+  el('cube-scrub').classList.remove('active')
+}
+// walk the cut down from the surface, one slice per tick, then start again
+el('cube-scrub').onclick = () => {
+  if (scrubTimer) { stopScrub(); return }
+  if (!cubeVolume) return
+  el('cube-scrub').innerHTML = 'stop &#9632;'
+  el('cube-scrub').classList.add('active')
+  const step = 1 / (cubeVolume.nz - 1)
+  scrubTimer = setInterval(() => {
+    let hi = parseFloat(el('cube-clip-hi').value) - step
+    if (hi < parseFloat(el('cube-clip-lo').value)) hi = 1
+    el('cube-clip-hi').value = hi
+    applyClip()
+  }, 90)
+}
+el('cube-mode').onchange = () => {
+  const mode = el('cube-mode').value
+  const clim = mode === 'mip' ? cubeVolume?.rangeMip : cubeVolume?.range
+  cube?.setStyle(clim ? { mode, clim } : { mode })
+  el('cube-slice-rows').style.display = mode === 'slices' ? 'block' : 'none'
+  el('cube-density-row').style.display = mode === 'composite' ? 'block' : 'none'
+  el('cube-clip-rows').style.display = mode === 'slices' ? 'none' : 'block'
+  if (mode === 'slices') { stopScrub(); thresholdOff() }
+}
+el('cube-axis').onchange = () => cubeBoxNow && loadCube(cubeBoxNow, { keepView: true })
+el('cube-opacity').oninput = () => {
+  const x = parseFloat(el('cube-opacity').value)
+  el('cube-opval').textContent = `${Math.round(x * 100)}%`
+  cube?.setStyle({ opacity: x })
+}
+el('cube-density').oninput = () => {
+  const x = parseFloat(el('cube-density').value)
+  el('cube-dval').textContent = x.toFixed(2)
+  cube?.setStyle({ density: x })
+}
+function thresholdOff() {
+  const thr = el('cube-threshold')
+  thr.value = thr.min
+  el('cube-thval').textContent = 'off'
+  cube?.setStyle({ threshold: -Infinity })
+}
+el('cube-threshold').oninput = () => {
+  const x = parseFloat(el('cube-threshold').value)
+  const off = x <= parseFloat(el('cube-threshold').min) + 1e-9
+  el('cube-thval').textContent = off ? 'off' : `${x.toFixed(2)} ${VARS[cur.v].units}`
+  cube?.setStyle({ threshold: off ? -Infinity : x })
+}
+for (const axis of ['x', 'y', 'z']) {
+  el(`cube-${axis}`).oninput = () => {
+    cube?.setStyle({ slices: { [axis]: parseFloat(el(`cube-${axis}`).value) } })
+    if (axis === 'z') updateSliceLabel()
+  }
+}
+el('cube-big').onclick = () => {
+  const panel = el('cube')
+  panel.style.width = ''
+  panel.style.height = ''
+  const big = panel.classList.toggle('big')
+  el('cube-big').textContent = big ? 'shrink' : 'enlarge'
+}
+{
+  const grip = el('cube-grip'), panel = el('cube')
+  let startX = 0, startW = 0
+  grip.addEventListener('pointerdown', (e) => {
+    startX = e.clientX
+    startW = panel.getBoundingClientRect().width
+    grip.setPointerCapture(e.pointerId)
+    grip.classList.add('dragging')
+    e.preventDefault()
+  })
+  grip.addEventListener('pointermove', (e) => {
+    if (!grip.classList.contains('dragging')) return
+    panel.style.width = `${startW + (startX - e.clientX)}px`    // right edge pinned
+  })
+  const endDrag = () => grip.classList.remove('dragging')
+  grip.addEventListener('pointerup', endDrag)
+  grip.addEventListener('pointercancel', endDrag)
+}
+el('cube-reset').onclick = () => cube?.setView({ yaw: -0.9, pitch: 0.5, dist: 4.2 })
+el('cube-close').onclick = () => {
+  el('cube').classList.remove('open')
+  stopScrub()
+  cubeBoxNow = null
+  setBox(null)
+  render()
+}
+window.addEventListener('resize', () => cube?.draw())
+
+// ---------- start ----------
+applyVarDefaults()
+setProjection(curProj)
+el('cube-mode').onchange()
+await show()
+window.__viewer = { get values() { return values }, cur, get ts() { return ts }, get cube() { return cube }, get cubeVolume() { return cubeVolume }, loadCube }   // for tests and the console
+window.__ready = true
+</script>
+</body>
+</html>
