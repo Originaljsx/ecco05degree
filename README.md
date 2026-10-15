@@ -148,6 +148,54 @@ Moving to another depth in the same half of the water column reuses chunks
 already decoded (the page keeps the last 12 decoded and 24 compressed), and
 the page fetches the next day at the same depth in the background.
 
+## Kerchunk vs Icechunk
+
+[ecco-kerchunk-viewer](https://github.com/Originaljsx/ecco-kerchunk-viewer)
+and [ecco-icechunk-viewer](https://github.com/Originaljsx/ecco-icechunk-viewer)
+are the same page on the same data (`ECCO_L4_TEMP_SALINITY_05DEG_DAILY_V4R4`),
+with the same proxy routes and the same Lambda settings (Python 3.12, 1769 MB,
+us-west-2, S3 reads in region). They differ only in how the proxy finds a
+chunk's bytes:
+
+| | Kerchunk | Icechunk |
+|---|---|---|
+| PO.DAAC artifact | `…_virtual_https.json`, 37 MB, 161,478 refs | `….icechunk_v2.https` / `.s3` repository |
+| Lookup in the proxy | list index in a 1 MB table cut from the JSON (`tools/make_refs.py`) | `icechunk` opens the repo, reads manifests, resolves the key |
+| Proxy package | `handler.py` + table, 1 MB, standard library + boto3 | `handler.py` + icechunk, zarr, numpy, 35 MB |
+| Bytes read | identical: the same offset and length in the same NetCDF file (checked: `THETA` day 8627, 2,191,575 bytes either way) | |
+| Updates | rebuild the table when PO.DAAC republishes the JSON | none: the proxy opens the current snapshot |
+
+Measured 2026-10-15 through CloudFront from a laptop in the US, cache cold
+(days neither path had served), requests alternating between the two:
+
+| | Kerchunk | Icechunk |
+|---|---|---|
+| One chunk (1-2 MB), median of 20 | 0.70 s | 0.83 s |
+| One depth level of a day (4 chunks in parallel), median of 12 | 0.78 s | 0.79 s |
+| Column, 16 days, median of 10 | 0.74 s | 1.00 s |
+| Monthly record series (312 days, 20 requests), Lambdas warm, median of 4 | 2.2 s | 2.3 s |
+| Inside the Lambda, one chunk (billed duration), median of 10 | 0.07 s | 0.20 s |
+| Cold start (init + first chunk), median of 3 | 1.7 s | 3.0 s |
+| of which init (imports, loading the table) | 0.3 s | 1.5 s |
+
+What this says:
+
+- **The data path is the same.** Both read the same byte ranges from the same
+  S3 objects, so what a viewer waits for (the archive read and the trip to
+  the browser) is the same. A day's map takes about 0.8 s either way.
+- **Kerchunk's lookup is cheaper per request.** A list index costs nothing;
+  a read through Icechunk takes about 0.13 s longer inside the Lambda (not
+  profiled further: the time is spent somewhere in icechunk's key lookup and
+  its own S3 read). Through CloudFront that is 0.1-0.25 s per request,
+  smaller than the network time to a browser.
+- **Icechunk costs more at cold start**: importing icechunk/zarr/numpy and
+  opening the repository add about 1.3 s to a new container's first request.
+- **Icechunk needs no preprocessing.** The kerchunk proxy works because the
+  37 MB JSON was cut down offline to a 1 MB table and shipped with the
+  function; loading the full JSON would cost every cold start a 37 MB
+  download and parse. The Icechunk proxy reads only the manifests it needs,
+  and picks up PO.DAAC's updates on its own.
+
 ## How deck.gl draws the cells
 
 As in ecco-llc90-viewer: MapLibre draws the basemap, and deck.gl draws the
