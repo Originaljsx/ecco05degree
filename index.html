@@ -133,19 +133,16 @@
   <b>ECCO 0.5° Icechunk Viewer</b>
   <div id="meta">loading grid…</div>
   <label>variable
-    <select id="varsel">
-      <option value="THETA">potential temperature</option>
-      <option value="SALT">salinity</option>
-    </select>
+    <select id="varsel"></select>
   </label>
   <label>day &mdash; <span id="dateval">&hellip;</span>
     <input id="day" type="range" min="0" max="9496" value="0" />
   </label>
-  <label>depth
+  <label id="depthrow">depth
     <select id="depth"></select>
   </label>
   <label class="check"><input type="checkbox" id="grid" /> grid lines (0.5°)</label>
-  <fieldset>
+  <fieldset id="cubebox">
     <legend>3D depth cube</legend>
     <div class="row">
       <button type="button" id="cube-select" class="projbtn">Draw a box</button>
@@ -285,11 +282,28 @@ const COLORMAPS = {
 }
 // per-variable display defaults; range = slider bounds. ds = the PO.DAAC
 // collection (ecco-store.js DATASETS) the variable lives in: choosing a
-// variable of another dataset opens that dataset's store
+// variable of another dataset opens that dataset's store. depth: false = a
+// map a day (one chunk), no depth menu or cube. dp = decimals in the readout.
 const VARS = {
-  THETA: { ds: 'TEMP_SALINITY', label: 'potential temperature', units: '°C', cmap: 'thermal', clim: [-2, 30], range: [-3, 33], step: 0.5 },
-  SALT:  { ds: 'TEMP_SALINITY', label: 'salinity', units: 'psu', cmap: 'haline', clim: [32, 37.5], range: [28, 41], step: 0.1 },
+  THETA: { ds: 'TEMP_SALINITY', depth: true, label: 'potential temperature', units: '°C', cmap: 'thermal', clim: [-2, 30], range: [-3, 33], step: 0.5 },
+  SALT:  { ds: 'TEMP_SALINITY', depth: true, label: 'salinity', units: 'psu', cmap: 'haline', clim: [32, 37.5], range: [28, 41], step: 0.1 },
+  // ocean velocity: EVEL / NVEL are the model's x / y components turned to
+  // east / north; WVEL is on the top face of each cell. The speed is made
+  // here from the two horizontal ones (so it has no depth cube).
+  EVEL:  { ds: 'OCEAN_VEL', depth: true, label: 'eastward velocity', units: 'm/s', cmap: 'RdBu_r', clim: [-0.5, 0.5], range: [-1.5, 1.5], step: 0.05, dp: 3 },
+  NVEL:  { ds: 'OCEAN_VEL', depth: true, label: 'northward velocity', units: 'm/s', cmap: 'RdBu_r', clim: [-0.5, 0.5], range: [-1.5, 1.5], step: 0.05, dp: 3 },
+  WVEL:  { ds: 'OCEAN_VEL', depth: true, label: 'vertical velocity (up)', units: 'm/s', cmap: 'RdBu_r', clim: [-0.00005, 0.00005], range: [-0.0005, 0.0005], step: 0.000001, dp: 7 },
+  SPEED: { ds: 'OCEAN_VEL', depth: true, from: ['EVEL', 'NVEL'], label: 'horizontal speed', units: 'm/s', cmap: 'viridis', clim: [0, 0.5], range: [0, 2], step: 0.05, dp: 3 },
+  SSH:       { ds: 'SSH', depth: false, label: 'dynamic sea surface height anomaly', units: 'm', cmap: 'RdBu_r', clim: [-1.5, 1.5], range: [-2.5, 2.5], step: 0.05, dp: 3 },
+  SSHNOIBC:  { ds: 'SSH', depth: false, label: 'sea surface height without inverse barometer', units: 'm', cmap: 'RdBu_r', clim: [-1.5, 1.5], range: [-2.5, 2.5], step: 0.05, dp: 3 },
+  SSHIBC:    { ds: 'SSH', depth: false, label: 'inverse barometer correction', units: 'm', cmap: 'RdBu_r', clim: [-0.2, 0.5], range: [-0.5, 1], step: 0.01, dp: 3 },
+  OBP:       { ds: 'OBP', depth: false, label: 'ocean bottom pressure (equivalent water thickness)', units: 'm', cmap: 'viridis', clim: [-2, 70], range: [-5, 90], step: 1, dp: 2 },
+  OBPGMAP:   { ds: 'OBP', depth: false, label: 'bottom pressure incl. global-mean atmosphere', units: 'm', cmap: 'viridis', clim: [8, 80], range: [0, 100], step: 1, dp: 2 },
 }
+// the menu groups: one PO.DAAC collection each
+const GROUPS = { TEMP_SALINITY: 'Temperature and salinity', OCEAN_VEL: 'Ocean velocity', SSH: 'Sea surface height', OBP: 'Ocean bottom pressure' }
+const deep = (v) => VARS[v].depth
+const srcOf = (v) => VARS[v].from ?? [v]          // the stored arrays a variable is made from
 
 const params = new URLSearchParams(location.search)
 const el = (id) => document.getElementById(id)
@@ -363,11 +377,22 @@ function chunkValues(v, d, c) {
 
 // One depth level, one day: the 4 chunks of that level's half of the water
 // column, each a block of 25 levels x 180 x 360, copied into (j, i) order.
-const chunksFor = (k) => [0, 1].flatMap((jh) => [0, 1].map((ih) => [Math.floor(k / CK), jh, ih]))
+const chunksFor = (v, k) => deep(v)
+  ? [0, 1].flatMap((jh) => [0, 1].map((ih) => [Math.floor(k / CK), jh, ih]))
+  : [[0, 0]]                                  // a map variable: the whole map is one chunk
 async function levelValues(v, d, k) {
-  const parts = chunksFor(k)
+  if (VARS[v].from) {                         // the speed: from the two horizontal components
+    const [a, b] = await Promise.all(VARS[v].from.map((s) => levelValues(s, d, k)))
+    return a.map((x, i) => Math.hypot(x, b[i]))
+  }
+  const parts = chunksFor(v, k)
   const blocks = await Promise.all(parts.map((c) => chunkValues(v, d, c)))
   const out = new Float32Array(NCELL).fill(NaN)
+  if (!deep(v)) {
+    const blk = blocks[0]
+    for (let c = 0; c < NCELL; c++) out[c] = blk[c] > 1e30 ? NaN : blk[c]
+    return out
+  }
   parts.forEach(([kh, jh, ih], p) => {
     const blk = blocks[p], kk = k - kh * CK
     for (let jj = 0; jj < CJ; jj++) {
@@ -386,7 +411,10 @@ async function levelValues(v, d, k) {
 // Only a real read from the archive proves a token works there. The
 // smallest chunk of the level (the north-east quarter, mostly Eurasia) is
 // the cheapest proof, and the map needs it anyway.
-const probe = (d, k) => ecco.probeWith(() => fetchChunk('THETA', d, [Math.floor(k / CK), 1, 1]))
+const probe = (d, k) => {
+  const v = srcOf(cur.v)[0]
+  return ecco.probeWith(() => fetchChunk(v, d, deep(v) ? [Math.floor(k / CK), 1, 1] : [0, 0]))
+}
 const ensureAuth = (d, k) => ecco.ensureAuth(() => probe(d, k))
 
 // ---------- state from the URL ----------
@@ -493,6 +521,12 @@ const cmapSel = el('cmap'), cmin = el('cmin'), cmax = el('cmax')
 const cminS = el('cminslider'), cmaxS = el('cmaxslider')
 for (const name of Object.keys(COLORMAPS)) cmapSel.add(new Option(name, name))
 LEVELS.z.forEach((z, k) => depthSel.add(new Option(`${Math.round(-z)} m`, k)))
+for (const [ds, title] of Object.entries(GROUPS)) {
+  const g = document.createElement('optgroup')
+  g.label = title
+  for (const [v, cfg] of Object.entries(VARS)) if (cfg.ds === ds) g.append(new Option(cfg.label, v))
+  varSel.append(g)
+}
 daySlider.max = DAYS.dates.length - 1
 let opacity = 1
 
@@ -505,8 +539,14 @@ function applyVarDefaults() {
   cmin.value = cfg.clim[0]
   cmax.value = cfg.clim[1]
   el('cbar-unit').textContent = cfg.units
+  // a map variable has no depth menu and no cube; the speed is made here, so no cube either
+  el('depthrow').style.display = cfg.depth ? '' : 'none'
+  el('cubebox').style.display = cfg.depth && !cfg.from ? '' : 'none'
+  if ((!cfg.depth || cfg.from) && cubeBoxNow) el('cube-close').click()
   cbar()
 }
+// slider and box steps follow the variable: 0.05 m/s, 1e-6 m/s for vertical velocity
+const decimals = () => Math.max(0, -Math.floor(Math.log10(VARS[cur.v].step)))
 function cbar() {
   const stops = COLORMAPS[cmapSel.value]
   const css = stops.map((c, i) => `${c} ${(100 * i / (stops.length - 1)).toFixed(1)}%`).join(', ')
@@ -518,8 +558,8 @@ function cbar() {
 }
 cmapSel.onchange = () => { cbar(); render(); cube?.setColormap(COLORMAPS[cmapSel.value].map(hexToRgb)) }
 for (const inp of [cmin, cmax]) inp.oninput = () => { cbar(); render() }
-cminS.oninput = () => { cmin.value = Math.min(+cminS.value, +cmax.value - 0.1).toFixed(1); cbar(); render() }
-cmaxS.oninput = () => { cmax.value = Math.max(+cmaxS.value, +cmin.value + 0.1).toFixed(1); cbar(); render() }
+cminS.oninput = () => { cmin.value = Math.min(+cminS.value, +cmax.value - VARS[cur.v].step).toFixed(decimals()); cbar(); render() }
+cmaxS.oninput = () => { cmax.value = Math.max(+cmaxS.value, +cmin.value + VARS[cur.v].step).toFixed(decimals()); cbar(); render() }
 el('opacity').oninput = (e) => {
   opacity = parseFloat(e.target.value)
   el('opval').textContent = `${Math.round(opacity * 100)}%`
@@ -605,18 +645,18 @@ async function show() {
     for (const x of vals) if (x === x) ocean++
     el('meta').textContent =
       `${DAYS.dates[d]}  ${VARS[v].label}\n` +
-      `${Math.round(-LEVELS.z[k])} m (level ${k + 1} of 50), ${ocean.toLocaleString()} ocean cells\n` +
+      (deep(v) ? `${Math.round(-LEVELS.z[k])} m (level ${k + 1} of 50), ` : '') + `${ocean.toLocaleString()} ocean cells\n` +
       `${(performance.now() - t0).toFixed(0)} ms`
     if (tsCell === null) el('readout').textContent = 'click a cell for its value'
     else writeReadout(tsCell)
     // the series re-reads for a new variable or the other half of the water
     // column; otherwise only its marker moves
-    if (ts && (ts.v !== v || ts.k0 !== Math.floor(k / CK) * CK)) refreshSeries()
+    if (ts && (ts.v !== v || ts.k0 !== (deep(v) ? Math.floor(k / CK) * CK : 0))) refreshSeries()
     else drawSeries()
     saveUrl()
     if (cubeBoxNow && el('cube').classList.contains('open')) scheduleCube()
     // warm the next day at this depth
-    for (const c of chunksFor(k)) if (d + 1 < DAYS.dates.length) chunkValues(v, d + 1, c).catch(() => {})
+    for (const s of srcOf(v)) for (const c of chunksFor(s, k)) if (d + 1 < DAYS.dates.length) chunkValues(s, d + 1, c).catch(() => {})
   } catch (e) {
     if (ticket !== wanted) return
     el('meta').textContent = `failed: ${e.message}`
@@ -682,14 +722,15 @@ addEventListener('keydown', (e) => {
   const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
   if (step) { e.preventDefault(); setDay(cur.d + step) }
   const dz = { ArrowUp: -1, ArrowDown: 1 }[e.key]
-  if (dz && cur.k + dz >= 0 && cur.k + dz < 50) { e.preventDefault(); cur.k += dz; show() }
+  if (dz && deep(cur.v) && cur.k + dz >= 0 && cur.k + dz < 50) { e.preventDefault(); cur.k += dz; show() }
 })
 
 // ---------- shareable URL ----------
 function saveUrl() {
   const c = map.getCenter()
   const q = new URLSearchParams(params)
-  q.set('var', cur.v); q.set('date', DAYS.dates[cur.d]); q.set('k', cur.k)
+  q.set('var', cur.v); q.set('date', DAYS.dates[cur.d])
+  if (deep(cur.v)) q.set('k', cur.k); else q.delete('k')
   q.set('lon', c.lng.toFixed(2)); q.set('lat', c.lat.toFixed(2)); q.set('zoom', map.getZoom().toFixed(2))
   if (curProj === 'mercator') q.set('proj', 'mercator'); else q.delete('proj')
   history.replaceState(null, '', `?${q}`)
@@ -716,7 +757,7 @@ function writeReadout(c) {
   const j = Math.floor(c / NI), i = c % NI
   const x = values[c], cfg = VARS[cur.v]
   el('readout').textContent =
-    `${Number.isFinite(x) ? `${x.toFixed(3)} ${cfg.units}` : 'land at this depth'}\n` +
+    `${Number.isFinite(x) ? `${x.toFixed(cfg.dp ?? 3)} ${cfg.units}` : deep(cur.v) ? 'land at this depth' : 'land'}\n` +
     `cell lat ${j}, lon ${i} of 360 x 720\n` +
     `centre ${G.lat[c].toFixed(2)}°, ${G.lon[c].toFixed(2)}°\n` +
     `area ${G.area[c].toFixed(0)} km²`
@@ -744,14 +785,19 @@ const TS_RANGES = {
 }
 // this cell's 25 levels for a batch of days: (days, 25) float32, NaN where dry
 async function readColumns(v, kh, cell, days) {
+  if (VARS[v].from) {                                // the speed, from both components
+    const [a, b] = await Promise.all(VARS[v].from.map((s) => readColumns(s, kh, cell, days)))
+    return a.map((col, n) => col.map((x, m) => Math.hypot(x, b[n][m])))
+  }
   const j = Math.floor(cell / NI), i = cell % NI
   const f = await ecco.column(VARS[v].ds, v, kh, j, i, days)
-  return days.map((_, n) => f.subarray(n * CK, (n + 1) * CK))
+  const nk = deep(v) ? CK : 1
+  return days.map((_, n) => f.subarray(n * nk, (n + 1) * nk))
 }
 async function refreshSeries() {
   if (tsCell === null) return
   const seq = ++tsSeq
-  const { v, d, k } = cur, cell = tsCell, kh = Math.floor(k / CK), k0 = kh * CK
+  const { v, d, k } = cur, cell = tsCell, kh = deep(v) ? Math.floor(k / CK) : 0, k0 = kh * CK
   const days = TS_RANGES[el('tsrange').value](d)
   ts = { v, cell, k0, days, cols: new Array(days.length).fill(null), done: 0, failed: 0, t0: performance.now() }
   const mine = ts
@@ -780,12 +826,12 @@ function scheduleSeriesDraw() {
 function drawSeries() {
   const box = el('ts')
   if (!ts) return
-  const cfg = VARS[ts.v], kk = cur.k - ts.k0
+  const cfg = VARS[ts.v], kk = deep(ts.v) ? cur.k - ts.k0 : 0
   const vals = ts.cols.map((col) => (col ? col[kk] : NaN))
   const fin = vals.filter(Number.isFinite)
   const progress = ts.done < ts.days.length ? `reading ${ts.done} / ${ts.days.length} days\u2026` : ''
   if (!fin.length) {
-    box.innerHTML = `<div class="tshint">${progress || (ts.failed ? 'series failed to load' : 'land at this depth: no series')}</div>`
+    box.innerHTML = `<div class="tshint">${progress || (ts.failed ? 'series failed to load' : (deep(ts.v) ? 'land at this depth: no series' : 'land: no series'))}</div>`
     return
   }
   const W = 224, H = 60, pad = 5
@@ -805,7 +851,7 @@ function drawSeries() {
     ts.days.forEach((day, n) => { if (Math.abs(day - cur.d) < Math.abs(ts.days[m] - cur.d)) m = n })
     if (Number.isFinite(vals[m])) mark = `<circle cx="${X(ts.days[m]).toFixed(1)}" cy="${Y(vals[m]).toFixed(1)}" r="2.6" fill="#fd9"/>`
   }
-  const mean = fin.reduce((a, b) => a + b, 0) / fin.length
+  const mean = fin.reduce((a, b) => a + b, 0) / fin.length, sdp = Math.max(2, (cfg.dp ?? 3) - 1)
   const depth = Math.round(-LEVELS.z[cur.k])
   const tail = progress || `${fin.length} of ${ts.days.length} days` +
     (ts.ms ? ` in ${(ts.ms / 1000).toFixed(1)} s` : '') + (ts.failed ? `, ${ts.failed} failed` : '') +
@@ -814,8 +860,8 @@ function drawSeries() {
     `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">` +
     `<path d="${path}" fill="none" stroke="#60a5fa" stroke-width="1.5"/>${mark}</svg>` +
     `<div class="tsdates"><span>${DAYS.dates[d0]}</span><span>${DAYS.dates[d1]}</span></div>` +
-    `<div class="tsstats">${cfg.label} at ${depth} m: min ${lo.toFixed(2)} \u00b7 max ${hi.toFixed(2)} \u00b7 ` +
-    `mean ${mean.toFixed(2)} ${cfg.units}\n${tail}</div>`
+    `<div class="tsstats">${cfg.label}${deep(ts.v) ? ` at ${depth} m` : ''}: min ${lo.toFixed(sdp)} \u00b7 max ${hi.toFixed(sdp)} \u00b7 ` +
+    `mean ${mean.toFixed(sdp)} ${cfg.units}\n${tail}</div>`
 }
 el('tsrange').onchange = refreshSeries
 

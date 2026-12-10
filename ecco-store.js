@@ -12,11 +12,16 @@
 //
 // A "dataset" here is one PO.DAAC collection: its variables, and the chunk
 // shape the click time series needs. Choosing a variable in another dataset
-// opens that dataset's store; only temperature/salinity is switched on so far.
+// opens that dataset's store.
 import { IcechunkStore, NotFoundError } from 'https://esm.sh/icechunk-js@0.7.1?deps=zarrita@0.7.5'
 
+// chunk = the shape of one stored chunk (levels, lat, lon); depth = whether
+// the arrays have a depth axis (time, k, lat, lon) or are maps (time, lat, lon)
 export const DATASETS = {
-  TEMP_SALINITY: { collection: 'ECCO_L4_TEMP_SALINITY_05DEG_DAILY_V4R4', chunk: [25, 180, 360], vars: ['THETA', 'SALT'] },
+  TEMP_SALINITY: { collection: 'ECCO_L4_TEMP_SALINITY_05DEG_DAILY_V4R4', depth: true, chunk: [25, 180, 360], vars: ['THETA', 'SALT'] },
+  OCEAN_VEL: { collection: 'ECCO_L4_OCEAN_VEL_05DEG_DAILY_V4R4', depth: true, chunk: [25, 180, 360], vars: ['EVEL', 'NVEL', 'WVEL'] },
+  SSH: { collection: 'ECCO_L4_SSH_05DEG_DAILY_V4R4B', depth: false, chunk: [1, 360, 720], vars: ['SSH', 'SSHIBC', 'SSHNOIBC'] },
+  OBP: { collection: 'ECCO_L4_OBP_05DEG_DAILY_V4R4B', depth: false, chunk: [1, 360, 720], vars: ['OBP', 'OBPGMAP'] },
 }
 
 const CDN = 'https://d2kjtmclt0j806.cloudfront.net/ecco/ic'
@@ -119,12 +124,13 @@ export function chunkRef(ds, v, d, c) {
 }
 // the nk values of cell (j, i) (global indices in the chunk's last two dims)
 // from the chunk (kh, its lat and lon chunk) of each day: Float32Array
-// (days, nk), NaN on the fill value. The chunks are read and decoded in the
+// (days, nk), NaN on the fill value. A map variable has nk = 1. The chunks are read and decoded in the
 // Lambda, next to the data, so a series moves 100 bytes a day.
 export async function column(ds, v, kh, j, i, days) {
-  const { collection, chunk: [nk, cj, ci] } = DATASETS[ds]
+  const { collection, depth, chunk: [nk, cj, ci] } = DATASETS[ds]
   const jh = Math.floor(j / cj), ih = Math.floor(i / ci)
-  const rs = await Promise.all(days.map((d) => chunkRef(ds, v, d, [kh, jh, ih])))
+  const c = depth ? [kh, jh, ih] : [jh, ih]
+  const rs = await Promise.all(days.map((d) => chunkRef(ds, v, d, c)))
   const list = rs.map((r) => `${r.name}@${r.offset}+${r.length}`).join(',')
   const buf = await get(`${collection}/column/${nk}x${cj}x${ci}/${j % cj}/${i % ci}/${list}`)
   return new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4)
