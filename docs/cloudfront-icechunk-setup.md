@@ -494,6 +494,174 @@ production token, not UAT), or `earthaccess.get_edl_token()["access_token"]`.
 
 ---
 
+## Making the data usable by agents (natural-language queries)
+
+Two different things get called "ask in natural language". They need
+different setup.
+
+### Background reading
+
+Tom Nicholas (Earthmover), **"AI-ready scientific data archives"**:
+<https://www.earthmover.io/blog/ai-ready-scientific-data-archives>. Its
+argument: users, human or AI, want datasets and queries, not files, so organize
+the archive around datasets and chunks. Its steps, in order:
+
+0. Put the data in scalable, addressable object storage.
+1. **Index chunks, not files**: record each file's URL, byte offset and length,
+   and serve queries at chunk level. Existing Zarr/Icechunk data is already
+   indexed; other files can be scanned once into a dataset-level index
+   ("virtual ingestion", zero-copy).
+2. **Keep the dataset-level metadata with the data**: the chunk index lives in
+   object storage next to the data, in an Icechunk repo (versioned,
+   transactional).
+3. **Catalog repos, not files**: one entry per dataset (name, description,
+   tags, size, shape, last update, commit).
+4. **Add agentic interfaces**: expose the catalog through an MCP server and
+   agent skills.
+
+PO.DAAC's virtual stores are steps 1 and 2 already: a chunk index (file, byte
+offset, length) stored as an Icechunk repo next to, but not inside, the
+NetCDFs. Jacob's SWOT store is the same idea with the data written into the
+repo. Neither has steps 3 and 4 (a catalog entry and an agent interface)
+beyond what is described next.
+
+### What Jacob's SWOT store publishes for agents (a reference)
+
+The post does not prescribe file names. This is Jacob's own convention, a small
+file pair published next to the store, and it is what an agent reads first:
+
+- `SWOT_L3_LR_SSH_Unsmoothed_v3.catalog.json`: the cycles held (pass counts,
+  time ranges, tags), every array with shape, units and scale, and the current
+  snapshot.
+- `SWOT_L3_LR_SSH_Unsmoothed_v3.md`: a reading guide, written for people and
+  agents. It says what the data look like (swaths, not a grid; which pixels are
+  always empty), how to open the store, which arrays exist, and the traps (a
+  place has no fixed index, so use the `footprint` array; never list the S3
+  objects, their names are hashes).
+
+Both are published by a small script after every pipeline run (uploaded as
+plain files beside `<name>.icechunk`, `Cache-Control: max-age=300` so they
+refresh within five minutes with no invalidation). Open them:
+
+- Store: <https://d1ef9node0gwi2.cloudfront.net/zarr/SWOT_L3_LR_SSH_Unsmoothed_v3.icechunk>
+- Catalog: <https://d1ef9node0gwi2.cloudfront.net/zarr/SWOT_L3_LR_SSH_Unsmoothed_v3.catalog.json>
+- Guide: <https://d1ef9node0gwi2.cloudfront.net/zarr/SWOT_L3_LR_SSH_Unsmoothed_v3.md>
+- Viewer reading that store: <https://originaljsx.github.io/swot-viewer/>
+
+To do the same for an ECCO store of your own: write a catalog (JSON from the
+repo's own metadata: arrays, shapes, units, chunks, time range, commit id), a
+guide in plain Markdown (what each variable is, the time axis, the grid, the
+fill value, what is cheap and what is expensive to read), and upload both next
+to the repo with the cache header above.
+
+### 1. A question box inside the viewer
+
+swot-viewer has a "Go to" button: the visitor types "Charleston Bump, cycle
+49" and a language model turns it into viewer settings (place, zoom, cycle,
+variable, view). It runs in the browser: the visitor's own key (Anthropic, or
+any OpenAI-compatible endpoint including a local Ollama) is kept in their
+browser, nothing runs on a server, and the page checks every returned value
+against what it can actually show before using it. The page gives the model a
+small context (cycles available, variables, views, current map position) and
+asks for settings back, not for data. The code is `ask.js` plus the "go to"
+section of swot-viewer's `index.html`. (It is in the SWOT viewers; the ECCO
+viewer does not have it yet, and it would need ECCO's variables, dates and
+depth levels as its context.)
+
+### 2. An agent that queries the data itself
+
+Here the agent writes and runs Python (icechunk, zarr, xarray) against the
+store and answers "mean temperature at 100 m in the Gulf Stream in July 2015".
+What it needs:
+
+- The **catalog and guide** above, so it knows what exists before reading.
+- For PO.DAAC's virtual stores, **an Earthdata token** (the data are behind
+  the login; the store files are public) and the virtual-chunk container set up
+  with it. This is the tutorial's recipe, in Python:
+
+  ```python
+  import icechunk, zarr
+  C = "ECCO_L4_TEMP_SALINITY_05DEG_DAILY_V4R4"
+  B = f"https://archive.podaac.earthdata.nasa.gov/podaac-ops-cumulus-public/virtual_collections/{C}/{C}.icechunk_v2.https"
+  P = "https://archive.podaac.earthdata.nasa.gov/podaac-ops-cumulus-protected/"
+  cfg = icechunk.Repository.open(icechunk.http_storage(B)).config
+  cfg.set_virtual_chunk_container(icechunk.VirtualChunkContainer(
+      P, icechunk.http_store(headers={"Authorization": f"Bearer {TOKEN}"})))
+  repo = icechunk.Repository.open(icechunk.http_storage(B), config=cfg,
+      authorize_virtual_chunk_access={P: icechunk.credentials.HttpAccess})
+  root = zarr.open_group(repo.readonly_session("main").store, mode="r")
+  theta = root["THETA"]          # (9497 days, 50 levels, 360, 720), chunks (1, 25, 180, 360)
+  ```
+
+- **Cost warnings in the guide.** A chunk holds 25 depth levels and a quarter
+  of the globe (0.7 to 2.2 MB compressed), so one level of one day costs four
+  chunks and a time series costs one chunk per day. An agent that does not know
+  this will happily read a whole record.
+- Optionally, per the post's step 4, an **MCP server or agent skill** over the
+  catalog, so an assistant can ask "what datasets exist" and "open this one"
+  without a human pasting URLs. Neither of Jacob's stores has one yet.
+
+A prompt for Ian's Claude:
+
+> Read the guide and catalog at <the two URLs above> first, then answer my
+> question by opening the store with icechunk and zarr. Before reading data,
+> tell me which arrays and how many chunks you will read, and stop if it is
+> more than about 200 MB. Use my Earthdata token from the environment variable
+> `EDL_TOKEN`; never print it or write it to a file.
+
+## How the visualization is made
+
+All three viewers (swot-viewer, swot-vds-viewer, this one) draw in the
+browser, straight from the stored arrays, with no tile server, no regridding
+and no pre-rendered images.
+
+- **Map and 3D engine.** MapLibre draws the basemap. deck.gl draws the data
+  inside MapLibre's own WebGL context (`MapboxOverlay` with
+  `interleaved: true`), so the data shares MapLibre's camera and projection,
+  globe included, and sits in its layer stack rather than on a canvas above
+  it.
+- **A custom deck.gl layer for each kind of grid.** deck.gl has no layer for
+  these grids, so each viewer defines one, around a single idea: keep **where**
+  a value is and **what** it is apart, and let the GPU join them.
+  - **Values** go to the GPU as a float texture (`r32float`) in the data's own
+    index space, sampled with `NEAREST`, so one screen pixel shows exactly one
+    data cell: nothing is blended or resampled. Missing data is a sentinel
+    value the fragment shader discards (float textures do not carry NaN
+    reliably), so the basemap shows through. Colormap, color range and opacity
+    are uniforms, so changing them costs no re-read and no rebuild.
+  - **Geometry** is a triangle mesh. For ECCO's regular 0.5 degree grid every
+    cell outline follows from its index, so the page computes the quads and
+    even the cell under a click is arithmetic (`cell-layer.js`). For SWOT
+    swaths, whose rows bend with the orbit, the mesh vertices are the
+    granule's own latitude and longitude every few lines, each vertex carrying
+    its texture coordinate; the rasterizer interpolates between them, so every
+    SWOT pixel is still shown at its own place (`swath-layer.js`).
+  - The vertex shader uses deck.gl's own projection, so the same code draws
+    Mercator and the globe; a swath that crosses the antimeridian is drawn a
+    second time shifted by 360 degrees.
+- **Reading.** The page opens the Icechunk store with icechunk-js and zarrita,
+  fetches only the chunks in view, undoes the codecs in the browser
+  (`DecompressionStream` for zlib, a small byte-unshuffle, then the CF scale
+  factor and fill value), and replaces just the texture when the day, depth or
+  variable changes. The next day is prefetched in the background.
+- **Many swaths in one layer** (swot-viewer's cycle and day views): meshes are
+  built in Web Workers, and many passes are packed into texture atlases with
+  their meshes, so a whole cycle is a few draw calls instead of one layer per
+  pass. Zoomed out, it reads the store's coarser **map levels** (block means
+  written into the same repo); a virtual store has none, so swot-vds-viewer
+  averages in the browser and is slower.
+- **3D**: the same textures lift the mesh by their own values (height shown in
+  swot-viewer's 3D option); ECCO's depth cube samples a box into a volume and
+  renders it with a small WebGL volume renderer (cube-gl).
+- **Click and time series.** A click reads the one value (or the nearest pixel
+  on a swath) from the chunk already in memory. ECCO's time series needs one
+  chunk per day, so a small Lambda decodes them next to the data and returns
+  only the cell's values (see "Time series" above).
+
+Where to read the code (swot-viewer's repositories are private for now, so
+ask Jacob for access): `cell-layer.js` and `index.html` in this repo (regular
+grid, volume), `swath-layer.js` and `swath-mesh.js` in swot-viewer (swaths).
+
 ## Lessons, in one place
 
 1. **404 vs 403.** Give CloudFront `s3:ListBucket` or Icechunk breaks on
@@ -530,5 +698,7 @@ production token, not UAT), or `earthaccess.get_edl_token()["access_token"]`.
 - This repo (ECCO 0.5 degree viewer, Pattern B, public): <https://github.com/Originaljsx/ecco05degree-viewer>
 - Live viewer: <https://originaljsx.github.io/ecco05degree-viewer/> (Earthdata token needed)
 - swot-viewer (Pattern A, rendering of a full Icechunk store): <https://originaljsx.github.io/swot-viewer/> (the repositories are private for now; Jacob can share them)
+- Jacob's SWOT Icechunk store with its catalog and agent guide: <https://d1ef9node0gwi2.cloudfront.net/zarr/SWOT_L3_LR_SSH_Unsmoothed_v3.md>
+- Tom Nicholas, "AI-ready scientific data archives": <https://www.earthmover.io/blog/ai-ready-scientific-data-archives>
 - icechunk-js: <https://www.npmjs.com/package/icechunk-js>
 - PO.DAAC virtual dataset tutorial: <https://podaac.github.io/tutorials/quarto_text/UsingVirtualDatasets.html>

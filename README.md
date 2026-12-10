@@ -302,10 +302,12 @@ keyed on `X-EDL-Token`, CORS for `https://originaljsx.github.io` and
   every variable in `index.html` names its dataset. A new collection needs an
   entry there, its variables in `VARS` (colour range, units, precision), and
   its name in the proxy's `COLLECTIONS` (`proxy/handler.py`).
-- **Speed has no depth cube.** The horizontal speed is made in the page from
-  `EVEL` and `NVEL`, so the cube (which reads one stored array) is off for it,
-  as it is for the two map-only datasets. `WVEL` is on the top face of each
-  grid cell, and ECCO's `Z` lists the cell centres.
+- **The depth cube is on for every variable that has depth** (temperature,
+  salinity, the three velocities and the horizontal speed); the two map-only
+  datasets (sea surface height, bottom pressure) have no levels to stack. The
+  speed is made in the page from `EVEL` and `NVEL`, in the map and in the
+  cube. `WVEL` is on the top face of each grid cell, and ECCO's `Z` lists the
+  cell centres.
 - **One level at a time.** Each chunk holds 25 levels and a quarter of the
   globe, so a single depth level reads 25 times more data than it shows. The
   layout is ECCO's; the virtual store keeps it.
