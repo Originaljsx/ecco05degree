@@ -237,6 +237,16 @@ model grid"). The cells here are smaller than the model's in most places, so
 neighbouring cells often repeat or blend one model value. For the model's own
 cells, see ecco-llc90-viewer.
 
+## The polar views
+
+The **Polar** button (`?proj=arctic`; `?proj=antarctic` by link only) shows
+everything poleward of 30° in polar stereographic projection. MapLibre has no
+polar projection, so these are a separate deck.gl canvas with an
+`OrthographicView`, as in swot-viewer and the SASSIE viewer: the same
+`CellLayer`, its corners re-projected to stereographic metres (`polar.js`).
+There is no basemap, only a graticule; land is the background. Click, time
+series and the depth cube work as on the map.
+
 ## The 3D depth cube
 
 The cube from ecco-llc90-viewer (cube-gl, from

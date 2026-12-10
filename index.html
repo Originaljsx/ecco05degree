@@ -9,6 +9,9 @@
 <style>
   body { margin: 0; font-family: monospace; }
   #map { position: absolute; inset: 0; }
+  /* polar views: their own deck.gl canvas over the (hidden) map; land = background */
+  #polar { position: absolute; inset: 0; width: 100%; height: 100%; display: none; background: #6b6f76; }
+  body.selecting #polar { cursor: crosshair; }
   /* star field shown in globe space (canvas is transparent outside the sphere) */
   #map.globe-space {
     background-color: #05060d;
@@ -129,6 +132,7 @@
 </head>
 <body>
 <div id="map"></div>
+<canvas id="polar"></canvas>
 <div id="panel">
   <b>ECCO 0.5° Icechunk Viewer</b>
   <div id="meta">loading grid…</div>
@@ -162,6 +166,7 @@
     <div class="row" id="projrow">
       <button type="button" id="proj-mercator" class="projbtn">Mercator</button>
       <button type="button" id="proj-globe" class="projbtn active">Globe</button>
+      <button type="button" id="proj-arctic" class="projbtn">Polar</button>
     </div>
   </label>
   <label>colormap
@@ -264,6 +269,9 @@ import maplibregl from 'https://esm.sh/maplibre-gl@5.24.0'
 import { MapboxOverlay } from 'https://esm.sh/@deck.gl/mapbox@9.4.0?deps=@deck.gl/core@9.4.0,@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2,@luma.gl/gpgpu@9.4.2'
 import { CellLayer, buildCellMesh } from './cell-layer.js'
 import { ImageCube } from './cube-gl/cube-gl.js'
+import { Deck, OrthographicView } from 'https://esm.sh/@deck.gl/core@9.4.0?deps=@deck.gl/core@9.4.0,@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2,@luma.gl/gpgpu@9.4.2'
+import { PathLayer } from 'https://esm.sh/@deck.gl/layers@9.4.0?deps=@deck.gl/core@9.4.0,@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2,@luma.gl/gpgpu@9.4.2'
+import { LIMIT, stereoInverse, buildPolarMesh, graticule } from './polar.js'
 import * as ecco from './ecco-store.js'
 import { boxFromCorners, boxRibbon, cellOutline, sampleGrid, buildVolume, percentiles } from './depth-cube.js'
 
@@ -450,7 +458,19 @@ const G = (() => {
 // texel of cell (j, i) = (i, j): the same order as the data
 const texel = (c) => [((c % NI) + 0.5) / NI, (Math.floor(c / NI) + 0.5) / NJ]
 const mesh = buildCellMesh(G.lonC, G.latC, texel, { forMercator: false })
-const MESH = { globe: mesh, mercator: mesh }
+// the polar meshes are built the first time their view is opened
+const MESH = {
+  globe: mesh, mercator: mesh,
+  get arctic() { return (this._n ??= buildPolarMesh(G.lonC, G.latC, texel, false)) },
+  get antarctic() { return (this._s ??= buildPolarMesh(G.lonC, G.latC, texel, true)) },
+}
+// a small mesh (cube box, clicked cell) for every projection
+const outlineMeshes = (lonC, latC) => {
+  const one = () => [0.5, 0.5]
+  return { globe: buildCellMesh(lonC, latC, one, { forMercator: false }),
+           mercator: buildCellMesh(lonC, latC, one, { forMercator: true }),
+           arctic: buildPolarMesh(lonC, latC, one, false), antarctic: buildPolarMesh(lonC, latC, one, true) }
+}
 const cellAt = (lat, lon) => {
   const j = Math.min(NJ - 1, Math.max(0, Math.floor((lat + 90) * 2)))
   const i = ((Math.floor((lon + 180) * 2) % NI) + NI) % NI
@@ -573,56 +593,109 @@ el('basemap').onchange = (e) => {
   }
 }
 
-let curProj = params.get('proj') === 'mercator' ? 'mercator' : 'globe'
+const PROJS = ['globe', 'mercator', 'arctic', 'antarctic']
+let curProj = PROJS.includes(params.get('proj')) ? params.get('proj') : 'globe'
+const isPolar = () => curProj === 'arctic' || curProj === 'antarctic'
+const south = () => curProj === 'antarctic'
+// ---------- the polar views (polar.js) ----------
+let deck = null, polarView = null, polarTimer = 0
+const homeView = () => ({ target: [0, 0, 0], zoom: Math.log2(innerHeight / 2 / 6.2e6), minZoom: -15, maxZoom: -8 })
+// deck's screen point -> [lon, lat]
+const polarLL = (info) => {
+  const [x, y] = deck.getViewports()[0].unproject([info.x, info.y])
+  return stereoInverse(x, y, south())
+}
+function getDeck() {
+  deck ??= new Deck({
+    canvas: el('polar'), width: '100%', height: '100%', views: new OrthographicView({ flipY: false }),
+    initialViewState: homeView(), controller: true, layers: [],
+    // outlines keep their width on screen: rebuild them once the zoom settles
+    onViewStateChange: ({ viewState }) => {
+      polarView = viewState
+      clearTimeout(polarTimer)
+      polarTimer = setTimeout(refreshOutlines, 150)
+    },
+    onClick: (info) => { if (info.x != null) clickAt(...polarLL(info)) },
+    onDragStart: (info) => { if (selecting) dragStart = polarLL(info) },
+    onDrag: (info) => { if (dragStart) dragBox(polarLL(info)) },
+    onDragEnd: (info) => { if (dragStart) endBox(polarLL(info)) },
+  })
+  return deck
+}
+const GRAT = {}
+// [lon, lat] at the middle of whichever view is up
+const viewCentre = () => {
+  if (!isPolar()) { const c = map.getCenter(); return [c.lng, c.lat] }
+  const [x, y] = polarView?.target ?? [0, 0]
+  return stereoInverse(x, y, south())
+}
 function setProjection(type) {
+  const changedPole = isPolar() && curProj !== type
   curProj = type
-  map.setProjection({ type })
-  map.getContainer().classList.toggle('globe-space', type === 'globe')
-  el('proj-mercator').classList.toggle('active', type === 'mercator')
-  el('proj-globe').classList.toggle('active', type === 'globe')
-  render()
+  const polar = isPolar()
+  el('polar').style.display = polar ? 'block' : 'none'
+  el('map').style.visibility = polar ? 'hidden' : ''
+  if (polar) {
+    const d = getDeck()
+    if (changedPole || !polarView) { polarView = homeView(); d.setProps({ initialViewState: { ...polarView, id: type } }) }
+  } else {
+    deck?.setProps({ layers: [] })
+    map.setProjection({ type })
+    map.getContainer().classList.toggle('globe-space', type === 'globe')
+  }
+  for (const p of PROJS) el(`proj-${p}`)?.classList.toggle('active', p === type)
+  refreshOutlines()
   saveUrl()
 }
-el('proj-mercator').onclick = () => setProjection('mercator')
-el('proj-globe').onclick = () => setProjection('globe')
+for (const p of PROJS) el(`proj-${p}`)?.addEventListener('click', () => setProjection(p))
 
 // ---------- drawing ----------
 let values = null, boxMesh = null      // boxMesh: the cube's box outline, globe + mercator
 // km per screen pixel at the map centre (MapLibre tiles are 512 px), for
 // outlines that stay a couple of pixels wide at any zoom
-const kmPerPx = () => 40075 * Math.max(0.05, Math.cos(map.getCenter().lat * Math.PI / 180)) / (512 * 2 ** map.getZoom())
+const kmPerPx = () => isPolar() ? 2 ** -(polarView ?? homeView()).zoom / 1000 : 40075 * Math.max(0.05, Math.cos(map.getCenter().lat * Math.PI / 180)) / (512 * 2 ** map.getZoom())
 const ONE = new Float32Array([1]), BOX_COLOUR = ['#38bdf8', '#38bdf8'], MARK_COLOUR = ['#fde68a', '#fde68a']
 function setBox(box) {
   if (!box) { boxMesh = null; return }
   const { lonC, latC } = boxRibbon(box, 2.5 * kmPerPx())
-  const texel = () => [0.5, 0.5]
-  boxMesh = { globe: buildCellMesh(lonC, latC, texel, { forMercator: false }),
-              mercator: buildCellMesh(lonC, latC, texel, { forMercator: true }) }
+  boxMesh = outlineMeshes(lonC, latC)
 }
 function render() {
   if (!values) return
   // Mercator: cells across the antimeridian were unwrapped past +-180, so draw
   // the grid three times, shifted by -360/0/+360. On the globe, once.
-  const shifts = curProj === 'globe' ? [0] : [-360, 0, 360]
+  const shifts = curProj === 'mercator' ? [-360, 0, 360] : [0]
+  // flat polar view: no back faces to hide
+  const flat = isPolar() ? { parameters: { cullMode: 'none', depthCompare: 'always' } } : {}
   const layers = shifts.map((s) => new CellLayer({
-    id: `cells-${s}`, mesh: MESH[curProj], values, lonShift: s, opacity,
+    ...flat, id: `cells-${s}`, mesh: MESH[curProj], values, lonShift: s, opacity,
     texWidth: NI, texHeight: NJ, gridLines: el('grid').checked,
     clim: [parseFloat(cmin.value), parseFloat(cmax.value)], cmap: COLORMAPS[cmapSel.value],
   }))
   // the cube's box outline: a ribbon of quads drawn by the same layer
   if (boxMesh) {
     for (const s of shifts) {
-      layers.push(new CellLayer({ id: `cube-box-${s}`, mesh: boxMesh[curProj], values: ONE,
+      layers.push(new CellLayer({ ...flat, id: `cube-box-${s}`, mesh: boxMesh[curProj], values: ONE,
         texWidth: 1, texHeight: 1, lonShift: s, clim: [0, 2], cmap: BOX_COLOUR }))
     }
   }
   if (tsMark) {
     for (const s of shifts) {
-      layers.push(new CellLayer({ id: `ts-cell-${s}`, mesh: tsMark[curProj], values: ONE,
+      layers.push(new CellLayer({ ...flat, id: `ts-cell-${s}`, mesh: tsMark[curProj], values: ONE,
         texWidth: 1, texHeight: 1, lonShift: s, clim: [0, 2], cmap: MARK_COLOUR }))
     }
   }
-  overlay.setProps({ layers })
+  if (!isPolar()) { overlay.setProps({ layers }); return }
+  overlay.setProps({ layers: [] })
+  GRAT[curProj] ??= graticule(south())
+  layers.push(new PathLayer({ id: `graticule-${curProj}`, data: GRAT[curProj], getPath: (d) => d,
+    getColor: [255, 255, 255, 60], getWidth: 1, widthUnits: 'pixels', parameters: { depthCompare: 'always' } }))
+  getDeck().setProps({ layers })
+}
+function refreshOutlines() {
+  if (cubeBoxNow && !dragStart) setBox(cubeBoxNow)
+  if (tsCell !== null) setCellMark(tsCell)
+  render()
 }
 
 let wanted = 0
@@ -732,27 +805,25 @@ function saveUrl() {
   q.set('var', cur.v); q.set('date', DAYS.dates[cur.d])
   if (deep(cur.v)) q.set('k', cur.k); else q.delete('k')
   q.set('lon', c.lng.toFixed(2)); q.set('lat', c.lat.toFixed(2)); q.set('zoom', map.getZoom().toFixed(2))
-  if (curProj === 'mercator') q.set('proj', 'mercator'); else q.delete('proj')
+  if (curProj !== 'globe') q.set('proj', curProj); else q.delete('proj')
   history.replaceState(null, '', `?${q}`)
 }
 map.on('moveend', saveUrl)
-map.on('zoomend', () => {
-  if (cubeBoxNow && !dragStart) setBox(cubeBoxNow)
-  if (tsCell !== null) setCellMark(tsCell)
-  render()
-})
+map.on('zoomend', refreshOutlines)
 
 // ---------- click readout ----------
 // On a regular grid the cell under the click is arithmetic.
-map.on('click', (e) => {
+map.on('click', (e) => clickAt(e.lngLat.lng, e.lngLat.lat))
+function clickAt(lon, lat) {
   if (!values || selecting || justDrew) return
-  const c = cellAt(e.lngLat.lat, e.lngLat.lng)
+  if (isPolar() && (south() ? -lat : lat) < LIMIT) return        // outside the polar disc
+  const c = cellAt(lat, lon)
   tsCell = c
   writeReadout(c)
   setCellMark(c)
   render()
   refreshSeries()
-})
+}
 function writeReadout(c) {
   const j = Math.floor(c / NI), i = c % NI
   const x = values[c], cfg = VARS[cur.v]
@@ -870,9 +941,7 @@ function setCellMark(c) {
   if (c === null) { tsMark = null; return }
   const { lonC, latC } = cellOutline(G.lonC.subarray(4 * c, 4 * c + 4), G.latC.subarray(4 * c, 4 * c + 4),
                                      G.lat[c], G.lon[c], 2 * kmPerPx())
-  const texel = () => [0.5, 0.5]
-  tsMark = { globe: buildCellMesh(lonC, latC, texel, { forMercator: false }),
-             mercator: buildCellMesh(lonC, latC, texel, { forMercator: true }) }
+  tsMark = outlineMeshes(lonC, latC)
 }
 
 // ---------- 3D depth cube ----------
@@ -1002,32 +1071,33 @@ function setSelecting(on) {
   el('cube-select').classList.toggle('active', on)
   document.body.classList.toggle('selecting', on)
   if (on) map.dragPan.disable(); else map.dragPan.enable()
+  deck?.setProps({ controller: on ? { dragPan: false } : true })
 }
 el('cube-select').onclick = () => setSelecting(!selecting)
 el('cube-here').onclick = () => {
-  const c = map.getCenter()
-  loadCube({ lat0: c.lat, lon0: c.lng, halfX: 900, halfY: 700 })
+  const [lon0, lat0] = viewCentre()
+  loadCube({ lat0, lon0, halfX: 900, halfY: 700 })
 }
 let dragStart = null
 map.on('mousedown', (e) => {
   if (!selecting) return
   dragStart = [e.lngLat.lng, e.lngLat.lat]
 })
-map.on('mousemove', (e) => {
-  if (!dragStart) return
-  setBox(boxFromCorners(dragStart, [e.lngLat.lng, e.lngLat.lat]))
+function dragBox(ll) {
+  setBox(boxFromCorners(dragStart, ll))
   render()
-})
-map.on('mouseup', (e) => {
-  if (!dragStart) return
-  const box = boxFromCorners(dragStart, [e.lngLat.lng, e.lngLat.lat])
+}
+function endBox(ll) {
+  const box = boxFromCorners(dragStart, ll)
   dragStart = null
   setSelecting(false)
   justDrew = true
   setTimeout(() => { justDrew = false }, 50)
   if (Math.max(box.halfX, box.halfY) < 60) { setBox(cubeBoxNow); render(); return }
   loadCube(box)
-})
+}
+map.on('mousemove', (e) => { if (dragStart) dragBox([e.lngLat.lng, e.lngLat.lat]) })
+map.on('mouseup', (e) => { if (dragStart) endBox([e.lngLat.lng, e.lngLat.lat]) })
 
 function updateSliceLabel() {
   if (!cubeVolume || !cube) return
