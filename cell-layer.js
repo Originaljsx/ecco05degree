@@ -8,8 +8,8 @@
 // cell carry the texture coordinate of that one texel, and sampling is
 // NEAREST, so the whole quad gets exactly that cell's value. A new day or
 // depth only replaces the texture; the geometry never changes.
-import { Layer, project32 } from 'https://esm.sh/@deck.gl/core@9.4.0?deps=@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2'
-import { Model } from 'https://esm.sh/@luma.gl/engine@9.4.2?deps=@luma.gl/core@9.4.2,@luma.gl/shadertools@9.4.2'
+import { Layer, project32 } from 'https://esm.sh/@deck.gl/core@9.4.0?deps=@deck.gl/core@9.4.0,@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2,@luma.gl/gpgpu@9.4.2'
+import { Model } from 'https://esm.sh/@luma.gl/engine@9.4.2?deps=@luma.gl/core@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/gpgpu@9.4.2'
 
 const NODATA = -1e30        // land / fill: float textures don't carry NaN reliably
 
