@@ -1,22 +1,29 @@
-# ECCO Icechunk Viewer
+# ECCO 0.5° Viewer (ecco05degree)
 
 ![ECCO V4r4 sea surface temperature, 2015-08-15, read through PO.DAAC's virtual Icechunk store](docs/figures/globe_theta.png)
 
 [![AI-assisted: written by a human with help from AI tools](https://img.shields.io/static/v1?label=&message=AI-assisted&color=gold)](https://nasa-ammos.github.io/slim/?search=Badges)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
-A browser viewer for ECCO Version 4 Release 4 daily ocean temperature and
-salinity on the 0.5° latitude/longitude grid
-(`ECCO_L4_TEMP_SALINITY_05DEG_DAILY_V4R4`), for any of the 9,497 days from
-1992 to 2017 and any of the 50 depth levels. The values are read live through
-**PO.DAAC's virtual Icechunk store** for the collection, which points into
-the original NetCDF files on PO.DAAC's archive. Nothing is regridded or
-copied.
+A browser viewer for ECCO Version 4 Release 4 daily fields on the 0.5°
+latitude/longitude grid, for any of the 9,497 days from 1992 to 2017. The
+values are read live through **PO.DAAC's virtual Icechunk stores**, which
+point into the original NetCDF files on PO.DAAC's archive. Nothing is
+regridded or copied. Choosing a variable in the menu opens the store of the
+collection it belongs to:
 
-**Live:** https://originaljsx.github.io/ecco-icechunk-viewer/ (needs an
-Earthdata Login token)
+| Menu group | PO.DAAC collection | Variables | Depth |
+|---|---|---|---|
+| Temperature and salinity | `ECCO_L4_TEMP_SALINITY_05DEG_DAILY_V4R4` | `THETA`, `SALT` | 50 levels |
+| Ocean velocity | `ECCO_L4_OCEAN_VEL_05DEG_DAILY_V4R4` | `EVEL`, `NVEL`, `WVEL`, and a horizontal speed made in the page | 50 levels |
+| Sea surface height | `ECCO_L4_SSH_05DEG_DAILY_V4R4B` | `SSH`, `SSHNOIBC`, `SSHIBC` | a map a day |
+| Ocean bottom pressure | `ECCO_L4_OBP_05DEG_DAILY_V4R4B` | `OBP`, `OBPGMAP` | a map a day |
 
-The page opens PO.DAAC's store itself with icechunk-js; the proxy only carries bytes.
+**Live:** https://originaljsx.github.io/ecco05degree/ (needs an Earthdata
+Login token)
+
+The page opens each PO.DAAC store itself with icechunk-js; the proxy only
+carries bytes. (This repository was `ecco-icechunk-viewer` until 2026-12-09.)
 
 It is the same viewer as
 [ecco-llc90-viewer](https://github.com/Originaljsx/ecco-llc90-viewer)
@@ -25,7 +32,7 @@ swapped. That viewer and
 [swot-vds-viewer](https://github.com/Originaljsx/swot-vds-viewer) read
 through a JSON table of byte ranges: PO.DAAC's kerchunk virtual dataset for
 SWOT, and one built by hand for ECCO's native grid. Here that table is
-PO.DAAC's Icechunk store, opened with the `icechunk` library.
+PO.DAAC's Icechunk store, opened in the browser with icechunk-js.
 
 ## Using it
 
@@ -290,13 +297,15 @@ keyed on `X-EDL-Token`, CORS for `https://originaljsx.github.io` and
 
 ## Limitations
 
-- **Temperature and salinity only, for now.** `ecco-store.js` has a `DATASETS`
-  table (one PO.DAAC collection per entry) and every variable names its
-  dataset, so choosing a variable of another dataset opens that dataset's
-  store. PO.DAAC has Icechunk stores for the other ECCO 0.5° collections too
-  (ocean velocity, sea surface height, ocean bottom pressure), and the proxy
-  already serves them; they need their variables, chunk shapes and, for the
-  2D ones, no depth menu, added to the page.
+- **Adding another collection.** `ecco-store.js` has a `DATASETS` table (one
+  PO.DAAC collection per entry: chunk shape, whether it has a depth axis) and
+  every variable in `index.html` names its dataset. A new collection needs an
+  entry there, its variables in `VARS` (colour range, units, precision), and
+  its name in the proxy's `COLLECTIONS` (`proxy/handler.py`).
+- **Speed has no depth cube.** The horizontal speed is made in the page from
+  `EVEL` and `NVEL`, so the cube (which reads one stored array) is off for it,
+  as it is for the two map-only datasets. `WVEL` is on the top face of each
+  grid cell, and ECCO's `Z` lists the cell centres.
 - **One level at a time.** Each chunk holds 25 levels and a quarter of the
   globe, so a single depth level reads 25 times more data than it shows. The
   layout is ECCO's; the virtual store keeps it.
