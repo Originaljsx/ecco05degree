@@ -16,6 +16,8 @@ copied.
 **Live:** https://originaljsx.github.io/ecco-icechunk-viewer/ (needs an
 Earthdata Login token)
 
+The page opens PO.DAAC's store itself with icechunk-js; the proxy only carries bytes.
+
 It is the same viewer as
 [ecco-llc90-viewer](https://github.com/Originaljsx/ecco-llc90-viewer)
 (timeline, depth, click time series, 3D depth cube), with the data path
@@ -83,56 +85,70 @@ requests; the page doesn't.
 
 ## How the data reaches the browser
 
+The page opens the store itself with
+[icechunk-js](https://www.npmjs.com/package/icechunk-js) (`ecco-store.js`),
+the way swot-viewer opens its own store: it reads the repo file, the snapshot
+and the array's manifest (about 1.1 MB), looks each chunk up, and fetches the
+byte range it names. The codecs are undone in the page (inflate, then
+un-shuffle the 4-byte floats).
+
 The browser can't read the archive itself: sending an Earthdata token needs
 an `Authorization` header, the browser asks permission with a CORS preflight
-first, and the archive answers that with 405. So the reads go through a
-small Lambda behind CloudFront, the same design as the OSTIA, SWOT and LLC90
-viewers:
+first, and the archive answers that with 405 (and its redirects carry no CORS
+headers, not even for the public store files). So every read goes through a
+small Lambda behind CloudFront, which only carries bytes:
 
 ```
-browser ──X-EDL-Token──▶ CloudFront /ecco/ic/store/THETA/c/<day>/<k>/<j>/<i>
-                            │  edge function: is the token JWT-shaped?
-                            ▼
-                         Lambda (proxy/handler.py, icechunk 2.3)
-                            │  open the store with your token
-                            │  store.get(key): manifest lookup -> byte range
-                            ▼
-                         PO.DAAC archive (S3, us-west-2)
+browser (icechunk-js) ──X-EDL-Token──▶ CloudFront /ecco/ic/<collection>/...
+                                          │  edge function: is the token JWT-shaped?
+                                          ▼
+                                       Lambda (proxy/handler.py: standard library + boto3)
+                                          │  read the byte range with your token
+                                          ▼
+                                       PO.DAAC archive (S3, us-west-2)
 ```
 
-The Lambda is a key-value passthrough: it hands back each key's bytes as
-stored, still compressed, and the page decodes them (inflate, then
-un-shuffle the 4-byte floats). It serves only `zarr.json` metadata and
-`THETA`/`SALT` chunk keys.
+| Route | Returns |
+|---|---|
+| `/ecco/ic/<collection>/store/<path>` | one object of the store (`repo`, `snapshots/..`, `manifests/..`) |
+| `/ecco/ic/<collection>/r/<a>-<b>/store/<path>` | bytes `[a, b)` of it |
+| `/ecco/ic/<collection>/r/<a>-<b>/file/<name>.nc` | bytes `[a, b)` of a granule of that collection |
+| `/ecco/ic/<collection>/column/<nk>x<cj>x<ci>/<jj>/<ii>/<ref>,...` | one cell's values from each listed chunk (below) |
+
+The byte range is in the path, not a `Range` header, so CloudFront caches
+each range as its own object. A range is at most 4 MB (a Lambda response is
+capped at 6 MB, and base64 adds a third); the page tells icechunk-js to merge
+reads no larger than that. The proxy stores no secrets and can read only the
+four ECCO collections' own prefixes; a bad token gets a 401 from the archive.
 
 **Inside AWS** it trades your token at the archive's `/s3credentials`
-endpoint for temporary S3 credentials and opens the `.s3` copy, so Icechunk
-reads both the store's own files and the virtual chunks with S3 `GetObject`.
-Over https from inside us-west-2, the archive redirects to presigned S3 URLs:
-for the store's own files that came back "lacked the necessary privileges",
-and for data files about one in eight came back AccessDenied in
-swot-vds-viewer's testing. **Anywhere else** (`tools/dev_server.py`) it
-opens the `.https` copy and sends the token with each read. Each response
-says which path read it in an `X-Read-Path` header.
+endpoint for temporary S3 credentials and reads with `GetObject`, the store's
+own files too. Over https from inside us-west-2, the archive redirects to
+presigned S3 URLs: for the store's own files that came back "lacked the
+necessary privileges", and for data files about one in eight came back
+AccessDenied in swot-vds-viewer's testing. **Anywhere else**
+(`tools/dev_server.py`) it follows the archive's redirect.
 
-The proxy stores no secrets; a bad token gets a 401 from the archive.
-CloudFront caches each response for a week, keyed on the token.
-
-### The column endpoint
-
-```
-GET /ecco/ic/column/<THETA|SALT>/<k half>/<j>/<i>/<day,day,...>
-```
+### The column route
 
 A click time series needs one chunk per day, 1-2 MB each, of which it uses
-25 floats. So for the series the Lambda reads and decodes the chunks itself,
-next to the data, and returns only the cell's 25 levels per day:
-little-endian float32, (days, 25), NaN where dry, up to 32 days a request.
-The page asks for 16 days at a time, 6 requests in parallel.
+25 floats. icechunk-js has no call for "where is this chunk", so the page
+reads each chunk once with a fetch client that only notes the request it is
+asked to make (file and byte range) and answers with nothing. It sends those
+refs, `<name>.nc@<offset>+<length>`, up to 32 a request; the Lambda reads and
+decodes the chunks next to the data (inflate, un-shuffle, pick the cell: the
+standard library only) and returns the cell's 25 levels per day:
+little-endian float32, NaN where dry. The page asks for 16 days at a time, 6
+requests in parallel, and keeps all 25 levels so a depth change in the same
+half of the water column redraws without reading.
 
 ## Timings
 
-Measured from a laptop in the US through CloudFront, cache cold:
+Measured from a laptop in the US through CloudFront, cache cold, with the
+earlier design (the Lambda opened the store with the Python `icechunk`
+library and returned whole chunks). The page now opens the store itself, which
+adds a one-time ~1 MB manifest read per variable and removes the Lambda's
+store opening; the numbers below haven't been re-measured:
 
 | | |
 |---|---|
@@ -247,24 +263,22 @@ policy allows `http://localhost:8000`.
 To run the proxy code locally too:
 
 ```bash
-uv run --with icechunk --with zarr python tools/dev_server.py 8765
+python tools/dev_server.py 8765
 ```
 
 Then open http://localhost:8765/?proxy=local. It serves the repo and calls
-`proxy/handler.py` in-process for `/ecco/ic/...`, reading the `.https` copy
-with your token.
+`proxy/handler.py` in-process for `/ecco/ic/...`, following the archive's
+redirect with your token. Standard library only.
 
 ## Deploying the proxy
 
-A Lambda (Python 3.12, x86_64, handler `handler.handler`, 1769 MB, 28 s
-timeout). The zip is `proxy/handler.py` plus `icechunk`, `zarr` and `numpy`
-built for Lambda, about 35 MB:
+A Lambda (Python 3.12, handler `handler.handler`) whose zip holds only
+`proxy/handler.py`: it uses the standard library plus the `boto3` that ships
+with the Lambda runtime.
 
 ```bash
-mkdir build && uv pip install --target build --python-platform x86_64-manylinux2014 \
-    --python-version 3.12 --only-binary=:all: icechunk==2.3.0 zarr==3.4.1 numpy
-cp proxy/handler.py build/ && (cd build && python -m zipfile -c ../proxy.zip $(ls))
-aws lambda update-function-code --function-name <function> --zip-file fileb://proxy.zip
+cd proxy && python -m zipfile -c ../proxy.zip handler.py
+aws lambda update-function-code --function-name <function> --zip-file fileb://../proxy.zip
 ```
 
 It sits behind a CloudFront `/ecco/ic/*` behavior, listed before
@@ -276,14 +290,18 @@ keyed on `X-EDL-Token`, CORS for `https://originaljsx.github.io` and
 
 ## Limitations
 
-- **THETA and SALT only.** PO.DAAC has Icechunk stores for the other ECCO
-  0.5° collections too (velocity, SSH, bottom pressure); each would be a new
-  `COLLECTION` in the handler and a variable list in the page.
+- **Temperature and salinity only, for now.** `ecco-store.js` has a `DATASETS`
+  table (one PO.DAAC collection per entry) and every variable names its
+  dataset, so choosing a variable of another dataset opens that dataset's
+  store. PO.DAAC has Icechunk stores for the other ECCO 0.5° collections too
+  (ocean velocity, sea surface height, ocean bottom pressure), and the proxy
+  already serves them; they need their variables, chunk shapes and, for the
+  2D ones, no depth menu, added to the page.
 - **One level at a time.** Each chunk holds 25 levels and a quarter of the
   globe, so a single depth level reads 25 times more data than it shows. The
   layout is ECCO's; the virtual store keeps it.
-- **Lambda cold starts.** The first request on a new container imports
-  icechunk and opens the store, about 3.5 s.
+- **Lambda cold starts.** Much shorter than before (no icechunk or numpy to
+  import), but the first request on a new container still exchanges the token.
 
 ## Related
 

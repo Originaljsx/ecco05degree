@@ -1,11 +1,11 @@
 """Serve the repo locally and run the Lambda handler in-process.
 
-    uv run --with icechunk --with zarr python tools/dev_server.py 8765
+    python tools/dev_server.py 8765
     open http://localhost:8765/?proxy=local
 
 Static files come from the repo root; /ecco/ic/... goes to
 proxy/handler.py exactly as Lambda would call it, with your X-EDL-Token
-passed through. Outside AWS the handler reads the store's .https twin.
+passed through. Outside AWS the handler follows the archive's redirect.
 Without ?proxy=local the page uses the deployed proxy instead (its CORS
 policy allows http://localhost:8000).
 """

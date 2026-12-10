@@ -267,6 +267,7 @@ import maplibregl from 'https://esm.sh/maplibre-gl@5.24.0'
 import { MapboxOverlay } from 'https://esm.sh/@deck.gl/mapbox@9.4.0?deps=@deck.gl/core@9.4.0,@luma.gl/core@9.4.2,@luma.gl/engine@9.4.2,@luma.gl/shadertools@9.4.2,@luma.gl/webgl@9.4.2,@luma.gl/gpgpu@9.4.2'
 import { CellLayer, buildCellMesh } from './cell-layer.js'
 import { ImageCube } from './cube-gl/cube-gl.js'
+import * as ecco from './ecco-store.js'
 import { boxFromCorners, boxRibbon, cellOutline, sampleGrid, buildVolume, percentiles } from './depth-cube.js'
 
 const COLORMAPS = {
@@ -282,27 +283,26 @@ const COLORMAPS = {
   RdBu_r:  ['#053061','#2166ac','#4393c3','#92c5de','#d1e5f0','#f7f7f7',
             '#fddbc7','#f4a582','#d6604d','#b2182b','#67001f'],
 }
-// per-variable display defaults; range = slider bounds
+// per-variable display defaults; range = slider bounds. ds = the PO.DAAC
+// collection (ecco-store.js DATASETS) the variable lives in: choosing a
+// variable of another dataset opens that dataset's store
 const VARS = {
-  THETA: { label: 'potential temperature', units: '°C', cmap: 'thermal', clim: [-2, 30], range: [-3, 33], step: 0.5 },
-  SALT:  { label: 'salinity', units: 'psu', cmap: 'haline', clim: [32, 37.5], range: [28, 41], step: 0.1 },
+  THETA: { ds: 'TEMP_SALINITY', label: 'potential temperature', units: '°C', cmap: 'thermal', clim: [-2, 30], range: [-3, 33], step: 0.5 },
+  SALT:  { ds: 'TEMP_SALINITY', label: 'salinity', units: 'psu', cmap: 'haline', clim: [32, 37.5], range: [28, 41], step: 0.1 },
 }
 
 const params = new URLSearchParams(location.search)
 const el = (id) => document.getElementById(id)
 
 // ---------- where the bytes come from ----------
-// PO.DAAC's virtual Icechunk store for this collection: its manifests list,
+// PO.DAAC's virtual Icechunk store for each collection: its manifests list,
 // for every Zarr chunk, a byte range inside an original ECCO NetCDF file in
-// the protected archive. The archive won't answer a browser (CORS preflight
-// -> 405), so a small Lambda behind CloudFront opens the store with your
-// token and hands back the chunk bytes as stored (proxy/handler.py).
-// ?proxy=local uses tools/dev_server.py on this origin instead.
-const CDN = 'https://d2kjtmclt0j806.cloudfront.net/ecco/ic'
-const PROXY = params.get('proxy') === 'local' ? `${location.origin}/ecco/ic` : (params.get('proxy') ?? CDN)
-const TOKEN_KEY = 'ecco-edl-token'
-let token = sessionStorage.getItem(TOKEN_KEY) || ''
-const looksLikeEDL = (t) => /^[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}$/.test(t)
+// the protected archive. The store is opened here with icechunk-js
+// (ecco-store.js); the archive won't answer a browser (CORS preflight ->
+// 405), so a small Lambda behind CloudFront carries the bytes with your
+// token (proxy/handler.py). ?proxy=local uses tools/dev_server.py on this
+// origin instead.
+ecco.setProxy({ local: params.get('proxy') === 'local', url: params.get('proxy') === 'local' ? null : params.get('proxy') })
 
 const LEVELS = await fetch('data/levels.json').then((r) => r.json())
 // THETA and SALT are (time, k, lat, lon) = (9497, 50, 360, 720), chunked
@@ -332,26 +332,12 @@ function remember(cache, key, p, max) {
   while (cache.size > max) cache.delete(cache.keys().next().value)
   return p
 }
-async function fetchRaw(url) {
-  for (let attempt = 0; ; attempt++) {
-    const r = await fetch(url, { headers: { 'X-EDL-Token': token } })
-    if (r.ok) return r.arrayBuffer()
-    // 5xx / 429: Lambda cold start, throttling, an archive hiccup. Retry.
-    if ((r.status >= 500 || r.status === 429) && attempt < 4) {
-      await new Promise((ok) => setTimeout(ok, 500 * (attempt + 1) + Math.random() * 300))
-      continue
-    }
-    let msg = ''
-    try { msg = (await r.json()).error || '' } catch {}
-    throw Object.assign(new Error(msg || `HTTP ${r.status}`), { status: r.status })
-  }
-}
-// chunk c = [k half, lat half, lon half]
+// chunk c = [k half, lat half, lon half]; the bytes are still compressed
 function fetchChunk(v, d, c) {
-  const url = `${PROXY}/store/${v}/c/${d}/${c.join('/')}`
-  const hit = raw.get(url)
-  if (hit) { raw.delete(url); raw.set(url, hit); return hit }
-  return remember(raw, url, fetchRaw(url), RAW_MAX)
+  const key = `${VARS[v].ds}/${v}/${d}/${c.join('/')}`
+  const hit = raw.get(key)
+  if (hit) { raw.delete(key); raw.set(key, hit); return hit }
+  return remember(raw, key, ecco.chunkBytes(VARS[v].ds, v, d, c), RAW_MAX)
 }
 async function inflate(bytes, format = 'deflate') {
   const s = new Blob([bytes]).stream().pipeThrough(new DecompressionStream(format))
@@ -400,47 +386,8 @@ async function levelValues(v, d, k) {
 // Only a real read from the archive proves a token works there. The
 // smallest chunk of the level (the north-east quarter, mostly Eurasia) is
 // the cheapest proof, and the map needs it anyway.
-async function probe(d, k) {
-  try { await fetchChunk('THETA', d, [Math.floor(k / CK), 1, 1]); return { ok: true } }
-  catch (e) { return { ok: false, status: e.status ?? 0, msg: e.message } }
-}
-async function ensureAuth(d, k) {
-  if (token && (await probe(d, k)).ok) return
-  const overlay = document.createElement('div')
-  overlay.style.cssText = 'position:fixed;inset:0;z-index:9999;background:#0b0e14;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif'
-  overlay.innerHTML = `<form id="tkform" style="background:#151a24;padding:28px 32px;border-radius:10px;display:flex;flex-direction:column;gap:12px;min-width:280px;max-width:380px">
-    <div style="color:#dfe6f2;font-size:15px;font-weight:600">Earthdata Login token</div>
-    <div style="color:#8b96a8;font-size:12px;line-height:1.5">The data is read live from PO.DAAC's archive with your token.
-      Get one at urs.earthdata.nasa.gov &rarr; Generate Token, or in Python:
-      <code>earthaccess.get_edl_token()["access_token"]</code>.
-      It stays in this tab (sessionStorage) and goes only to the proxy.</div>
-    <input id="tkinput" type="password" placeholder="eyJ0eXAiOiJKV1QiLCJvcmlnaW4..." autofocus style="padding:8px 10px;border-radius:6px;border:1px solid #2a3242;background:#0b0e14;color:#dfe6f2;font-size:14px"/>
-    <button type="submit" style="padding:8px;border-radius:6px;border:0;background:#3b82f6;color:#fff;font-size:14px;cursor:pointer">Continue</button>
-    <div id="tkerr" style="color:#f87171;font-size:12px;min-height:14px"></div></form>`
-  document.body.appendChild(overlay)
-  await new Promise((resolve) => {
-    overlay.querySelector('#tkform').addEventListener('submit', async (e) => {
-      e.preventDefault()
-      token = overlay.querySelector('#tkinput').value.trim()
-        .replace(/^["']|["']$/g, '').replace(/^Bearer\s+/i, '').replace(/\s+/g, '')
-      const btn = overlay.querySelector('button'), err = overlay.querySelector('#tkerr')
-      if (!looksLikeEDL(token)) { err.textContent = 'that doesn’t look like an Earthdata token (three dot-separated parts)'; return }
-      btn.disabled = true; btn.textContent = 'Checking…'; err.style.color = '#8b96a8'
-      err.textContent = 'reading a test chunk from the archive…'
-      raw.clear()
-      const res = await probe(d, k)
-      btn.disabled = false; btn.textContent = 'Continue'; err.style.color = '#f87171'
-      if (res.ok) { sessionStorage.setItem(TOKEN_KEY, token); overlay.remove(); resolve() }
-      else {
-        token = ''
-        err.textContent = res.status === 401 ? 'Earthdata rejected this token (expired, or not a production URS token)'
-          : res.status === 403 ? 'the proxy refused the token’s format'
-          : res.status === 0 ? `network error reaching the proxy: ${res.msg}`
-          : `proxy error ${res.status}: ${res.msg}`.slice(0, 220)
-      }
-    })
-  })
-}
+const probe = (d, k) => ecco.probeWith(() => fetchChunk('THETA', d, [Math.floor(k / CK), 1, 1]))
+const ensureAuth = (d, k) => ecco.ensureAuth(() => probe(d, k))
 
 // ---------- state from the URL ----------
 let cur = {
@@ -778,7 +725,8 @@ function writeReadout(c) {
 // ---------- time series at the clicked cell (as in mur-viewer) ----------
 // ECCO's files are one per day, so a cell's series costs one chunk per day,
 // 1-2 MB each. Those reads happen in the Lambda, next to the data: the
-// column endpoint decodes each day's chunk there and sends back only the
+// column route decodes each day's chunk there (the page finds each chunk's
+// file and byte range in the store's manifest) and sends back only the
 // cell's 25 levels in that half of the water column (100 bytes a day), up to
 // 16 days per request. All 25 are kept, so a depth change in the same half
 // redraws without reading.
@@ -797,8 +745,7 @@ const TS_RANGES = {
 // this cell's 25 levels for a batch of days: (days, 25) float32, NaN where dry
 async function readColumns(v, kh, cell, days) {
   const j = Math.floor(cell / NI), i = cell % NI
-  const buf = await fetchRaw(`${PROXY}/column/${v}/${kh}/${j}/${i}/${days.join(',')}`)
-  const f = new Float32Array(buf)
+  const f = await ecco.column(VARS[v].ds, v, kh, j, i, days)
   return days.map((_, n) => f.subarray(n * CK, (n + 1) * CK))
 }
 async function refreshSeries() {
