@@ -1,6 +1,6 @@
 # Serving Icechunk to a browser with CloudFront
 
-How Jacob Spier's `swot-viewer` and `ecco05degree` viewers get Icechunk data
+How Jacob Spier's `swot-viewer` and `ecco05degree-viewer` viewers get Icechunk data
 into a web page, written for Ian Fenty and for whichever AI agent (Claude Code
 or similar) he hands it to. Everything here was read back from the working
 AWS setup on 2026-12-09; account ids, bucket names and distribution ids are
@@ -11,7 +11,7 @@ data:
 
 | | Pattern A: your own store in S3 | Pattern B: someone else's store, behind a login |
 |---|---|---|
-| Example | `swot-viewer`: AVISO SWOT L3 written into an Icechunk repo in S3 | `ecco05degree`: PO.DAAC's *virtual* Icechunk stores for ECCO (and SWOT L2) |
+| Example | `swot-viewer`: AVISO SWOT L3 written into an Icechunk repo in S3 | `ecco05degree-viewer`: PO.DAAC's *virtual* Icechunk stores for ECCO (and SWOT L2) |
 | Data lives | in your bucket, as Icechunk chunks | in PO.DAAC's archive; the store only holds byte-range references |
 | Who may read | anyone (public, read-only) | anyone with an Earthdata Login token |
 | In front of it | CloudFront with an S3 origin | CloudFront with Lambda origins |
@@ -19,8 +19,8 @@ data:
 
 If you want to publish an ECCO Icechunk store of your own, you want Pattern A.
 If you want to look at PO.DAAC's existing virtual stores in a browser, Pattern B
-is already built (and public): <https://github.com/Originaljsx/ecco05degree>,
-live at <https://originaljsx.github.io/ecco05degree/>.
+is already built (and public): <https://github.com/Originaljsx/ecco05degree-viewer>,
+live at <https://originaljsx.github.io/ecco05degree-viewer/>.
 
 ---
 
@@ -517,7 +517,7 @@ production token, not UAT), or `earthaccess.get_edl_token()["access_token"]`.
 ## A prompt you can give your Claude
 
 > Read `docs/cloudfront-icechunk-setup.md` in
-> <https://github.com/Originaljsx/ecco05degree>. I have an Icechunk store of
+> <https://github.com/Originaljsx/ecco05degree-viewer>. I have an Icechunk store of
 > <describe the data> at `s3://<bucket>/<prefix>.icechunk` in us-west-2 and I
 > want it readable in a browser, read-only and public. Follow Pattern A: ask me
 > for the account/profile, create the CloudFront distribution and policies,
@@ -527,8 +527,8 @@ production token, not UAT), or `earthaccess.get_edl_token()["access_token"]`.
 
 ## Links
 
-- This repo (ECCO 0.5 degree viewer, Pattern B, public): <https://github.com/Originaljsx/ecco05degree>
-- Live viewer: <https://originaljsx.github.io/ecco05degree/> (Earthdata token needed)
+- This repo (ECCO 0.5 degree viewer, Pattern B, public): <https://github.com/Originaljsx/ecco05degree-viewer>
+- Live viewer: <https://originaljsx.github.io/ecco05degree-viewer/> (Earthdata token needed)
 - swot-viewer (Pattern A, rendering of a full Icechunk store): <https://originaljsx.github.io/swot-viewer/> (the repositories are private for now; Jacob can share them)
 - icechunk-js: <https://www.npmjs.com/package/icechunk-js>
 - PO.DAAC virtual dataset tutorial: <https://podaac.github.io/tutorials/quarto_text/UsingVirtualDatasets.html>

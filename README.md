@@ -1,4 +1,4 @@
-# ECCO 0.5° Viewer (ecco05degree)
+# ECCO 0.5° Viewer (ecco05degree-viewer)
 
 ![ECCO V4r4 sea surface temperature, 2015-08-15, read through PO.DAAC's virtual Icechunk store](docs/figures/globe_theta.png)
 
@@ -19,11 +19,11 @@ collection it belongs to:
 | Sea surface height | `ECCO_L4_SSH_05DEG_DAILY_V4R4B` | `SSH`, `SSHNOIBC`, `SSHIBC` | a map a day |
 | Ocean bottom pressure | `ECCO_L4_OBP_05DEG_DAILY_V4R4B` | `OBP`, `OBPGMAP` | a map a day |
 
-**Live:** https://originaljsx.github.io/ecco05degree/ (needs an Earthdata
+**Live:** https://originaljsx.github.io/ecco05degree-viewer/ (needs an Earthdata
 Login token)
 
 The page opens each PO.DAAC store itself with icechunk-js; the proxy only
-carries bytes. (This repository was `ecco-icechunk-viewer` until 2026-12-09.)
+carries bytes. (This repository was `ecco-icechunk-viewer` until 2026-12-09, then `ecco05degree` for a few minutes.)
 
 It is the same viewer as
 [ecco-llc90-viewer](https://github.com/Originaljsx/ecco-llc90-viewer)
